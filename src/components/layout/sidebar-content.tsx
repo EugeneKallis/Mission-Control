@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useToast } from "@/components/toast-provider";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { NavItem } from "./nav-item";
@@ -41,6 +42,8 @@ export function SidebarContent({
   macrosCollapsed = true,
   onClose,
 }: SidebarContentProps) {
+  const { showToast } = useToast();
+  const [savingPins, setSavingPins] = useState<Set<number>>(new Set());
   const [rdStatus, setRdStatus] = useState<{ label: string; ok: boolean } | null>(null);
   const [groupedMacros, setGroupedMacros] = useState<GroupWithMacros[]>([]);
   const [macrosLoading, setMacrosLoading] = useState(true);
@@ -53,6 +56,49 @@ export function SidebarContent({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean> | null>(null);
   const pathname = usePathname();
   const router = useRouter();
+
+  const togglePin = async (macro: Macro) => {
+    setSavingPins((ids) => new Set(ids).add(macro.id));
+    try {
+      const response = await fetch(`/api/macros/${macro.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPinned: !macro.isPinned }),
+      });
+      if (!response.ok) throw new Error("Pin update failed");
+      setGroupedMacros((groups) => groups.map((group) => ({
+        ...group,
+        macros: group.macros.map((item) => item.id === macro.id ? { ...item, isPinned: !macro.isPinned } : item),
+      })));
+    } catch {
+      showToast("Failed to update macro pin", "error");
+    } finally {
+      setSavingPins((ids) => { const next = new Set(ids); next.delete(macro.id); return next; });
+    }
+  };
+
+  const renderMacro = (macro: Macro) => (
+    <div key={macro.id} className="flex items-center mx-1">
+      <button
+        onClick={() => handleMacroClick(macro)}
+        className="min-w-0 flex-1 text-left pl-7 pr-3 py-1.5 text-xs text-on-surface-variant hover:text-on-surface hover:bg-surface-container/60 flex items-center gap-2 rounded-[var(--radius-button)]"
+        title={macro.description || macro.name}
+      >
+        <span className="material-symbols-outlined text-sm text-primary/60">terminal</span>
+        <span className="truncate">{macro.name}</span>
+      </button>
+      <button
+        aria-label={`${macro.isPinned ? "Unpin" : "Pin"} ${macro.name}`}
+        aria-pressed={!!macro.isPinned}
+        disabled={savingPins.has(macro.id)}
+        onClick={() => void togglePin(macro)}
+        className="p-2 text-on-surface-variant hover:text-primary disabled:opacity-50"
+      >
+        <span className="material-symbols-outlined text-sm">{macro.isPinned ? "keep_off" : "keep"}</span>
+      </button>
+    </div>
+  );
+  const pinnedMacros = groupedMacros.flatMap((group) => group.macros).filter((macro) => macro.isPinned);
 
   // Fetch Real-Debrid status
   useEffect(() => {
@@ -272,6 +318,12 @@ export function SidebarContent({
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto overflow-x-hidden py-3">
+        {pinnedMacros.length > 0 && (
+          <div aria-label="Pinned macros">
+            <div className="px-5 py-1.5 text-xs font-semibold text-on-surface-variant">Pinned</div>
+            {pinnedMacros.map(renderMacro)}
+          </div>
+        )}
         {/* Macros section (collapsible) */}
         <details open={!macrosCollapsed} className="group">
           <summary className="list-none cursor-pointer outline-none">
@@ -295,26 +347,14 @@ export function SidebarContent({
                 No macros configured.
               </div>
             ) : (
-              groupedMacros.map((group) => (
+              groupedMacros.filter((group) => group.macros.some((macro) => !macro.isPinned)).map((group) => (
                 <div key={group.group?.id ?? "__ungrouped__"} className="mb-1">
                   {/* Group header */}
                   <div className="px-5 py-1.5 text-[10px] font-semibold uppercase tracking-widest text-on-surface-variant/50 font-display">
                     {group.group?.name ?? "Ungrouped"}
                   </div>
                   {/* Macros */}
-                  {group.macros.map((macro) => (
-                    <button
-                      key={macro.id}
-                      onClick={() => handleMacroClick(macro)}
-                      className="text-left pl-7 pr-3 py-1.5 text-xs text-on-surface-variant hover:text-on-surface hover:bg-surface-container/60 transition-colors flex items-center gap-2 rounded-[var(--radius-button)] mx-1"
-                      title={macro.description || macro.name}
-                    >
-                      <span className="material-symbols-outlined text-sm text-primary/60">
-                        terminal
-                      </span>
-                      <span className="truncate">{macro.name}</span>
-                    </button>
-                  ))}
+                  {group.macros.filter((macro) => !macro.isPinned).map(renderMacro)}
                 </div>
               ))
             )}

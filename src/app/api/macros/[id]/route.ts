@@ -3,6 +3,7 @@ import { getMacro, updateMacro, deleteMacro } from "@/lib/db/queries";
 import { z } from "zod";
 
 const updateMacroSchema = z.object({
+  isPinned: z.boolean().optional(),
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   groupName: z.string().optional(),

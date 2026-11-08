@@ -12,6 +12,7 @@ export interface MacroCommand {
 }
 
 export interface Macro {
+  isPinned: boolean;
   id: number;
   name: string;
   description: string;
