@@ -86,3 +86,50 @@ describe("isSmallFile", () => {
     expect(isSmallFile(2 * oneMb, oneMb)).toBe(false);
   });
 });
+
+// Exercise the actual CLI with an isolated filesystem and configuration.
+import { mkdtemp, mkdir, writeFile, rm, access } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+
+for (const live of [false, true]) {
+  test(`${live ? "live" : "dry"} run reports files, folders, and totals`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "special-cleaner-"));
+    try {
+      const file = join(root, "small.txt");
+      const empty = join(root, "empty");
+      await writeFile(file, "hello");
+      await writeFile(join(root, "keep.txt"), "");
+      await mkdir(empty);
+      const proc = Bun.spawn([
+        process.execPath, "scripts/media/special-cleaner.ts",
+        ...(live ? ["--run"] : []),
+      ], {
+        env: { ...process.env, SPECIAL_MEDIA_PATH: root },
+        stdout: "pipe", stderr: "pipe",
+      });
+      const output = await new Response(proc.stdout).text();
+      const stderr = await new Response(proc.stderr).text();
+      expect(await proc.exited).toBe(0);
+      expect(stderr).toBe("");
+      expect(output).toContain("Scanning for small files...");
+      expect(output).toContain("Checking for empty folders...");
+      expect(output).toContain(live ? `Deleted file: ${file} (` : `would remove: ${file} (`);
+      expect(output).toContain(live ? `Deleted empty folder: ${empty}` : `would remove empty dir: ${empty}`);
+      expect(output).toMatch(new RegExp(`Files deleted:\\s+${live ? 1 : 0}`));
+      expect(output).toMatch(new RegExp(`Folders deleted:\\s+${live ? 1 : 0}`));
+      expect(output).toMatch(/Failed removals:\s+0/);
+      await access(join(root, "keep.txt"));
+      if (live) {
+        expect(await access(file).then(() => true, () => false)).toBe(false);
+        expect(await access(empty).then(() => true, () => false)).toBe(false);
+      } else {
+        await access(file);
+        await access(empty);
+        expect(output).not.toContain("Deleted file:");
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}

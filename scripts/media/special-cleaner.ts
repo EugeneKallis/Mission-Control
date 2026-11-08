@@ -58,6 +58,7 @@ export async function main(argv?: string[]) {
   info(`Workers: ${args.workers}`);
 
   const cutoff = mbToBytes(args.threshold);
+  info("Scanning for small files...");
   const candidates: string[] = [];
   try {
     await walk(root, cutoff, candidates);
@@ -68,7 +69,10 @@ export async function main(argv?: string[]) {
 
   info(`Small files found: ${candidates.length}`);
 
+  info("Processing small files...");
   let removed = 0;
+  let removedDirs = 0;
+  let failedRemovals = 0;
   let bytesReclaimed = 0;
   // Simple bounded-parallel sweep.
   const queue = [...candidates];
@@ -82,12 +86,14 @@ export async function main(argv?: string[]) {
           if (!st.isFile()) continue;
           if (args.run) {
             await rm(path, { force: true });
+            info(`Deleted file: ${path} (${humanBytes(st.size)})`);
             removed++;
             bytesReclaimed += st.size;
           } else {
             info(`  would remove: ${path} (${humanBytes(st.size)})`);
           }
         } catch (err) {
+          if (args.run) failedRemovals++;
           warn(`Failed on ${path}: ${(err as Error).message}`);
         }
       }
@@ -96,6 +102,7 @@ export async function main(argv?: string[]) {
 
   // Now sweep empty dirs, bottom-up. Re-walk because deletions may
   // have created new empties.
+  info("Checking for empty folders...");
   const emptyDirs: string[] = [];
   try {
     await walkEmpty(root, emptyDirs);
@@ -106,7 +113,10 @@ export async function main(argv?: string[]) {
     if (args.run) {
       try {
         await rm(dir, { recursive: true, force: true });
+        removedDirs++;
+        info(`Deleted empty folder: ${dir}`);
       } catch (err) {
+        failedRemovals++;
         warn(`Failed to remove empty dir ${dir}: ${(err as Error).message}`);
       }
     } else {
@@ -117,7 +127,9 @@ export async function main(argv?: string[]) {
   summary({
     "Small files:": candidates.length,
     "Empty dirs:": emptyDirs.length,
-    "Removed:": removed,
+    "Files deleted:": removed,
+    "Folders deleted:": removedDirs,
+    "Failed removals:": failedRemovals,
     "Bytes reclaimed:": humanBytes(bytesReclaimed),
     "Mode:": args.run ? "LIVE" : "DRY RUN",
   });
