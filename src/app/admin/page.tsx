@@ -33,6 +33,8 @@ function SortableMacroRow({
   expanded,
   onToggle,
   onEdit,
+  onPin,
+  pinSaving,
   onDelete,
   onRun,
   commands,
@@ -59,6 +61,8 @@ function SortableMacroRow({
   expanded: boolean;
   onToggle: () => void;
   onEdit: () => void;
+  onPin: () => void;
+  pinSaving: boolean;
   onDelete: () => void;
   onRun: () => void;
   commands: MacroCommand[];
@@ -132,6 +136,15 @@ function SortableMacroRow({
             >
               <span className="material-symbols-outlined text-xs">play_arrow</span>
               Run
+            </button>
+            <button
+              onClick={onPin}
+              disabled={pinSaving}
+              aria-label={`${macro.isPinned ? "Unpin" : "Pin"} ${macro.name}`}
+              aria-pressed={!!macro.isPinned}
+              className="min-h-11 px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-button)] text-primary hover:bg-surface-container-high disabled:opacity-50 sm:min-h-0"
+            >
+              {macro.isPinned ? "Unpin" : "Pin"}
             </button>
             <button
               onClick={onEdit}
@@ -528,6 +541,7 @@ function GroupCard({
                     key={macro.id}
                     macro={macro}
                     onEdit={() => onEditMacro(macro)}
+                    onRefresh={onEdit}
                     onDelete={() => onDeleteMacro(macro.id)}
                     onRun={() => onRunMacro(macro)}
                   />
@@ -553,14 +567,35 @@ function GroupCard({
 function MacroRowContainer({
   macro,
   onEdit,
+  onRefresh,
   onDelete,
   onRun,
 }: {
   macro: Macro;
   onEdit: () => void;
+  onRefresh: () => void;
   onDelete: () => void;
   onRun: () => void;
 }) {
+  const { showToast } = useToast();
+  const [pinSaving, setPinSaving] = useState(false);
+  const handlePin = async () => {
+    setPinSaving(true);
+    try {
+      const response = await fetch(`/api/macros/${macro.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPinned: !macro.isPinned }),
+      });
+      if (!response.ok) throw new Error("Pin update failed");
+      window.dispatchEvent(new Event("macros:updated"));
+      onRefresh();
+    } catch {
+      showToast("Failed to update macro pin", "error");
+    } finally {
+      setPinSaving(false);
+    }
+  };
   const [expanded, setExpanded] = useState(false);
   const [commands, setCommands] = useState<MacroCommand[]>([]);
   const [commandsLoading, setCommandsLoading] = useState(false);
@@ -678,6 +713,8 @@ function MacroRowContainer({
       expanded={expanded}
       onToggle={() => setExpanded(!expanded)}
       onEdit={onEdit}
+      onPin={handlePin}
+      pinSaving={pinSaving}
       onDelete={onDelete}
       onRun={onRun}
       commands={commands}

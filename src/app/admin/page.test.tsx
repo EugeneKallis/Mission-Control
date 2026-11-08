@@ -72,3 +72,26 @@ describe("AdminPage — macro run", () => {
     expect(runCalls.length).toBe(0);
   });
 });
+
+test("pinning from admin saves the pin without running the macro", async () => {
+  cleanup();
+  mockPush.mockReset();
+  let pinned = false;
+  globalThis.fetch = mock(async (url: string, options?: RequestInit) => {
+    if (url === "/api/macros/42" && options?.method === "PUT") {
+      pinned = JSON.parse(options.body as string).isPinned;
+      return Response.json({ isPinned: pinned });
+    }
+    if (url === "/api/macros") return Response.json([{
+      group: { id: 1, name: "Group", ord: 0 },
+      macros: [{ id: 42, name: "Cleanup", description: "", ord: 0, groupName: "Group", isPinned: pinned }],
+    }]);
+    return Response.json({});
+  }) as unknown as typeof fetch;
+  render(<AdminPage />);
+  await waitFor(() => expect(screen.getByText("Pin", { selector: "button" })).toBeInTheDocument());
+  fireEvent.click(screen.getByText("Pin", { selector: "button" }));
+  await waitFor(() => expect(screen.getByText("Unpin", { selector: "button" })).toBeInTheDocument());
+  expect(pinned).toBe(true);
+  expect(mockPush).not.toHaveBeenCalled();
+});

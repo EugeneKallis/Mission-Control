@@ -110,7 +110,7 @@ export function SidebarContent({
 
   // Fetch sidebar macros
   useEffect(() => {
-    fetch("/api/macros")
+    const loadMacros = () => fetch("/api/macros")
       .then((r) => r.json())
       .then((data) => {
         setGroupedMacros(data);
@@ -119,6 +119,9 @@ export function SidebarContent({
       .catch(() => {
         setMacrosLoading(false);
       });
+    loadMacros();
+    window.addEventListener("macros:updated", loadMacros);
+    return () => window.removeEventListener("macros:updated", loadMacros);
   }, []);
   // Load the user's page organization; the built-in layout remains the safe fallback.
   useEffect(() => {
