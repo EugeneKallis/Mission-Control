@@ -70,6 +70,7 @@ export function SidebarContent({
         ...group,
         macros: group.macros.map((item) => item.id === macro.id ? { ...item, isPinned: !macro.isPinned } : item),
       })));
+      window.dispatchEvent(new Event("macros:updated"));
     } catch {
       showToast("Failed to update macro pin", "error");
     } finally {

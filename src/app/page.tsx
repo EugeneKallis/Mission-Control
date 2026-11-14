@@ -78,7 +78,12 @@ export default function Home() {
     }
   }, []);
 
-  useEffect(() => { void loadMacros(); }, [loadMacros]);
+  useEffect(() => {
+    const refresh = () => { void loadMacros(); };
+    refresh();
+    window.addEventListener("macros:updated", refresh);
+    return () => window.removeEventListener("macros:updated", refresh);
+  }, [loadMacros]);
 
   useEffect(() => {
     fetch("/api/sidebar/layout")
@@ -142,6 +147,8 @@ export default function Home() {
   const groupedPages = layout.groups.map((group) => ({ ...group, entries: group.items.map((key) => NAV_BY_KEY[key]).filter((entry): entry is (typeof NAV_ENTRIES)[number] => Boolean(entry) && !entry.fixed) })).filter((group) => group.entries.length > 0);
   const hiddenPages = layout.hidden.map((key) => NAV_BY_KEY[key]).filter((entry): entry is (typeof NAV_ENTRIES)[number] => Boolean(entry) && !entry.fixed);
   const fixedPages = NAV_ENTRIES.filter((entry) => entry.fixed);
+  const pinnedMacros = groupedMacros.flatMap((group) => group.macros).filter((macro) => macro.isPinned);
+  const unpinnedGroups = groupedMacros.map((group) => ({ ...group, macros: group.macros.filter((macro) => !macro.isPinned) })).filter((group) => group.macros.length > 0);
   const hasMacros = groupedMacros.some((group) => group.macros.length > 0);
 
   return (
@@ -158,7 +165,13 @@ export default function Home() {
 
         <section id={panelIds.dashboard} role="tabpanel" aria-labelledby={tabIds.dashboard} hidden={activeView !== "dashboard"} className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="mx-auto max-w-7xl space-y-8">
-            <section><h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Macros</h2>{macroLoading ? <div className="text-xs text-on-surface-variant">Loading macros…</div> : macroError ? <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div> : !hasMacros ? <EmptyState icon="terminal" message="No macros configured." /> : <div className="space-y-5">{groupedMacros.filter((group) => group.macros.length > 0).map((group) => <div key={group.group?.id ?? "ungrouped"}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.group?.name ?? "Ungrouped"}</h3><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.macros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div></div>)}</div>}</section>
+            {!macroLoading && !macroError && pinnedMacros.length > 0 && (
+              <section aria-label="Pinned macros">
+                <h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Pinned</h2>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{pinnedMacros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div>
+              </section>
+            )}
+            <section><h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Macros</h2>{macroLoading ? <div className="text-xs text-on-surface-variant">Loading macros…</div> : macroError ? <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div> : !hasMacros ? <EmptyState icon="terminal" message="No macros configured." /> : <div className="space-y-5">{unpinnedGroups.map((group) => <div key={group.group?.id ?? "ungrouped"}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.group?.name ?? "Ungrouped"}</h3><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.macros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div></div>)}</div>}</section>
             <section><h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Pages</h2><div className="space-y-6">{groupedPages.map((group) => <div key={group.id}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.name}</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{group.entries.map((entry) => pageCard(entry, layout.customizations))}</div></div>)}{hiddenPages.length > 0 && <div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">More pages</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{hiddenPages.map((entry) => pageCard(entry, layout.customizations))}</div></div>}<div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">Manage</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{fixedPages.map((entry) => pageCard(entry, layout.customizations))}</div></div></div></section>
           </div>
         </section>
