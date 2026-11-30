@@ -1,18 +1,14 @@
 /**
  * Unit tests for src/workers/scrapers/projectjav.ts
  *
- * Covers parseProjectJAVListing with hand-crafted HTML fixtures. The
+ * Covers parsing and pagination with hand-crafted HTML fixtures. The
  * site uses a `.video-item` selector with a `.name a` (title + page
  * URL), `.img-area img` (with data-srcset), a `.badge-secondary` tag
  * list, and a file table with magnet + size + seeds + leechers.
- *
- * Note: the runX orchestrator's behavior is tested via real scrapes
- * (see src/workers/scraper-runner.test.ts). The unit tests here cover
- * just the parser.
  */
 
-import { describe, test, expect } from "bun:test";
-import { parseProjectJAVListing } from "./projectjav";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { parseProjectJAVListing, runProjectJAVScrape } from "./projectjav";
 
 describe("parseProjectJAVListing", () => {
   test("returns an empty array when there are no video items", () => {
@@ -203,5 +199,96 @@ describe("parseProjectJAVListing", () => {
     </div>`;
     const items = parseProjectJAVListing(html);
     expect(items[0].title).toBe("Multi Line Title");
+  });
+});
+
+describe("runProjectJAVScrape", () => {
+  const originalFetch = globalThis.fetch;
+  const scrapeResultExists = mock(async (_uniqueKey: string) => false);
+  const createScrapeResult = mock(async (_result: { title: string; tags: string }) => {});
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function listing(title: string, tag: string) {
+    return `<div class="video-item">
+      <div class="name"><a href="/video/${title}/">${title}</a></div>
+      <span class="badge-secondary"><a>${tag}</a></span>
+      <table><tr><td><a href="magnet:?xt=urn:btih:${title}">magnet</a></td></tr></table>
+    </div>`;
+  }
+
+  function listingWithTags(title: string, tags: string[]) {
+    return `<div class="video-item">
+      <div class="name"><a href="/video/${title}/">${title}</a></div>
+      ${tags.map((tag) => `<span class="badge-secondary"><a>${tag}</a></span>`).join("")}
+      <table><tr><td><a href="magnet:?xt=urn:btih:${title}">magnet</a></td></tr></table>
+    </div>`;
+  }
+
+  test("skips whole Image Video tags and scans past an excluded-only page", async () => {
+    mock.module("@/lib/db/queries", () => ({ scrapeResultExists, createScrapeResult }));
+    scrapeResultExists.mockClear();
+    createScrapeResult.mockClear();
+    const fetchPage = mock(async () => new Response("<div class='video-item'></div>"))
+      .mockResolvedValueOnce(new Response(listing("AAAA", " Image Video ")))
+      .mockResolvedValueOnce(new Response(
+        listing("BBBB", " iMaGe ViDeO ") + listing("CCCC", "Image Video Preview"),
+      ));
+    globalThis.fetch = fetchPage as unknown as typeof fetch;
+
+    expect(await runProjectJAVScrape()).toEqual({ pages: 2, inserted: 1 });
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    expect(scrapeResultExists.mock.calls).toEqual([["magnet:?xt=urn:btih:CCCC|"]]);
+    expect(createScrapeResult).toHaveBeenCalledTimes(1);
+    expect(createScrapeResult).toHaveBeenCalledWith(expect.objectContaining({
+      title: "CCCC",
+      tags: "Image Video Preview",
+    }));
+  });
+
+  test("skips VR tag variants before DB lookups and continues pagination", async () => {
+    mock.module("@/lib/db/queries", () => ({ scrapeResultExists, createScrapeResult }));
+    scrapeResultExists.mockClear();
+    createScrapeResult.mockClear();
+    const fetchPage = mock(async () => new Response("<div class='video-item'></div>"))
+      .mockResolvedValueOnce(new Response(
+        listing("VR1", "VR")
+          + listingWithTags("VR2", ["ordinary", "VR Video"])
+          + listing("VR3", "3D VR")
+          + listing("VR4", "VR180")
+          + listing("VR5", "VR-180")
+          + listing("VR6", "Virtual Reality")
+          + listing("VR7", "Image Video")
+          + listing("VR8", "Image Video Preview"),
+      ))
+      .mockResolvedValueOnce(new Response(
+        listing("VR9", "8kVr")
+          + listing("OK1", "AVR")
+          + listing("OK2", "Image Video Preview")
+          + listing("OK3", "ordinary"),
+      ));
+    globalThis.fetch = fetchPage as unknown as typeof fetch;
+
+    expect(await runProjectJAVScrape()).toEqual({ pages: 2, inserted: 4 });
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    expect(scrapeResultExists.mock.calls).toEqual([
+      ["magnet:?xt=urn:btih:VR8|"],
+      ["magnet:?xt=urn:btih:OK1|"],
+      ["magnet:?xt=urn:btih:OK2|"],
+      ["magnet:?xt=urn:btih:OK3|"],
+    ]);
+    expect(createScrapeResult).toHaveBeenCalledTimes(4);
+  });
+
+  test("stops at an empty or unparseable page", async () => {
+    for (const html of ["", "<div class='video-item'></div>"]) {
+      const fetchPage = mock(async () => new Response(html));
+      globalThis.fetch = fetchPage as unknown as typeof fetch;
+
+      expect(await runProjectJAVScrape()).toEqual({ pages: 0, inserted: 0 });
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+    }
   });
 });

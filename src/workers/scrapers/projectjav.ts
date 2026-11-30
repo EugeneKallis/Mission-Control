@@ -13,6 +13,14 @@ import { createScrapeResult, scrapeResultExists } from "@/lib/db/queries";
 
 const BASE_URL = "https://projectjav.com/tag/big-tits-7/";
 const MAX_PAGES = 3;
+const VR_TAG = /(?:^|[^\p{L}\p{N}])(?:8k\s*vr|vr(?:\s*[- ]?\s*180)?|3d\s+vr|virtual\s+reality)(?=$|[^\p{L}\p{N}])/iu;
+
+function shouldSkipItem(tags: string[]): boolean {
+  return tags.some((tag) => {
+    const normalized = tag.trim();
+    return normalized.toLowerCase() === "image video" || VR_TAG.test(normalized);
+  });
+}
 
 interface ScrapeFile {
   magnet: string;
@@ -129,6 +137,7 @@ export async function runProjectJAVScrape(): Promise<{ pages: number; inserted: 
     }
 
     for (const item of items) {
+      if (shouldSkipItem(item.tags)) continue;
       const first = item.files[0];
       if (!first) continue;
       const uniqueKey = `${first.magnet}|`;
