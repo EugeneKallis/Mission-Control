@@ -59,6 +59,21 @@ function sharedToken(value: unknown, machineId: string): string {
   return device.accessToken;
 }
 
+/** Resolve Rex's fixed server identity and its same-account shared-device token. */
+export async function discoverRexAccess(
+  sourceToken: string,
+  fetcher: typeof fetch = fetch,
+): Promise<{ identity: string; token: string }> {
+  const accept = { Accept: "application/json" };
+  const rexIdentity = identity(await readJson(fetcher, `${REX}/identity`, { headers: accept }));
+  const resources = await readJson(fetcher, PLEX_RESOURCES, {
+    headers: { ...accept, "X-Plex-Token": sourceToken, "X-Plex-Product": PRODUCT, "X-Plex-Client-Identifier": CLIENT },
+  });
+  const token = sharedToken(resources, rexIdentity);
+  if (token === sourceToken) throw safeError("Main and Rex Plex access tokens are identical; refusing to use a shared credential");
+  return { identity: rexIdentity, token };
+}
+
 function validateLibraries(value: unknown, label: string): void {
   const container = mediaContainer(value, `${label} libraries`);
   if (!Array.isArray(container.Directory) || container.Directory.length === 0) throw safeError(`${label} has no accessible library sections; check library permissions`);
@@ -87,12 +102,7 @@ export async function runImport(
   if (mainIdentity === rexIdentity) throw safeError("Main and Rex identity requests resolved to the same Plex server");
 
   const resources = await readJson(fetcher, PLEX_RESOURCES, {
-    headers: {
-      ...accept,
-      "X-Plex-Token": config.plexToken,
-      "X-Plex-Product": PRODUCT,
-      "X-Plex-Client-Identifier": CLIENT,
-    },
+    headers: { ...accept, "X-Plex-Token": config.plexToken, "X-Plex-Product": PRODUCT, "X-Plex-Client-Identifier": CLIENT },
   });
   const rexToken = sharedToken(resources, rexIdentity);
   if (rexToken === config.plexToken) throw safeError("Main and Rex Plex access tokens are identical; refusing to import with a shared credential");

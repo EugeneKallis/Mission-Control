@@ -78,3 +78,27 @@ The script requires the configured Plex URL to resolve to the expected main
 server. Dry-run verifies access and library sections but does not predict exact
 import counts; only `--run` submits the import. Requires `PLEX_URL` and
 `PLEX_TOKEN` (environment or Mission Control config).
+
+## Plex Rex → main finished-watch sync
+
+`scripts/plex/sync-rex-watched-to-plex.ts` finds finished movies and episodes
+in Rex (`viewCount > 0`) and previews exact shared Plex GUID matches on the main
+server. It never matches by title, un-watches items, or syncs progress, counts,
+or ratings. It uses the fixed main and Rex server origins and obtains Rex's
+shared-device token from Plex account resources.
+
+```bash
+# Enumerate both libraries and preview exact candidates (default, read-only)
+bun run scripts/plex/sync-rex-watched-to-plex.ts
+
+# Restrict the source selection by exact movie/show label
+bun run scripts/plex/sync-rex-watched-to-plex.ts --title "Example Show"
+
+# After reviewing the preview, opt in to marking up to 100 items watched
+bun run scripts/plex/sync-rex-watched-to-plex.ts --run
+```
+
+The live path rechecks each exact match immediately before the Plex scrobble
+request and reads the same GUID/key back to verify it. Errors stop the run;
+uncertain writes are not retried. Requires `PLEX_URL` and `PLEX_TOKEN` (environment
+or Mission Control config). No timer is configured.
