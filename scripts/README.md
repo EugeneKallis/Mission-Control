@@ -58,3 +58,23 @@ Successful detection requests are recorded in
 `~/.local/state/mission-control/plex-marker-refresh.json` so items Plex can't
 detect aren't re-requested every run. Requires `PLEX_URL` and `PLEX_TOKEN`
 (env or admin config page). Intro/credits detection needs Plex Pass.
+
+## Plex main → Rex watch-state import
+
+`scripts/plex/import-rex-watch-state.ts` imports watched state, in-progress
+position, and ratings from the configured main Plex server into the fixed Rex
+shared-library account. It uses Plex account resources to obtain Rex's distinct
+shared access token and calls Rex's additive `/rex/import-watched` endpoint.
+
+```bash
+# Read-only connection/account/library preflight (default; not a diff)
+bun run scripts/plex/import-rex-watch-state.ts
+
+# Opt in to the additive import
+bun run scripts/plex/import-rex-watch-state.ts --run
+```
+
+The script requires the configured Plex URL to resolve to the expected main
+server. Dry-run verifies access and library sections but does not predict exact
+import counts; only `--run` submits the import. Requires `PLEX_URL` and
+`PLEX_TOKEN` (environment or Mission Control config).
