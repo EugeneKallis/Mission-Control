@@ -281,6 +281,100 @@ test("identifies the endpoint and node in restart confirmation", async () => {
   expect(window.confirm).toHaveBeenCalledWith("Restart LXC container nginx-ct (ID 200) on endpoint Main Cluster, node pve-1?");
 });
 
+test("runs in place, tracks the exact history, and reports terminal success without treating preparation errors as refresh failures", async () => {
+  mockFetch(MOCK_SNAPSHOT);
+  window.confirm = mock(() => true);
+  const fetchMock = mock((url: string | URL | Request) => {
+    const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
+    if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
+    if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
+    if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ macroId: 7 })));
+    if (path === "/api/run/7?history=1") return Promise.resolve(new Response(JSON.stringify({ historyId: 81 })));
+    if (path === "/api/history/81") return Promise.resolve(new Response(JSON.stringify({ id: 81, status: "success" })));
+    return Promise.resolve(new Response("[]"));
+  });
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  const { ProxmoxPage } = await import("./proxmox-page?restart-success=" + Math.random());
+  render(<ProxmoxPage />);
+  const pinnedButton = await screen.findByRole("button", { name: "Restart LXC container nginx-ct (200)" });
+  fireEvent.click(pinnedButton);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/history/81")).toBe(true));
+  expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/history/81")).toBe(true);
+  expect(screen.getByRole("link", { name: "View history #81" }).getAttribute("href")).toBe("/history/81");
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/history/81"))).toBe(true);
+  fireEvent.click(pinnedButton);
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/pve/guests/restart").length).toBe(2));
+});
+
+test("reports restart preparation errors separately from a dashboard refresh failure", async () => {
+  mockFetch(MOCK_SNAPSHOT);
+  window.confirm = mock(() => true);
+  globalThis.fetch = mock((url: string | URL | Request) => {
+    const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
+    if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
+    if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
+    if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ error: "No SSH target is configured" }), { status: 409 }));
+    return Promise.resolve(new Response("[]"));
+  }) as unknown as typeof globalThis.fetch;
+  const { ProxmoxPage } = await import("./proxmox-page?restart-error=" + Math.random());
+  render(<ProxmoxPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
+  expect(await screen.findByText(/Restart unavailable: No SSH target/)).toBeTruthy();
+  expect(screen.queryByText(/Refresh failed/)).toBeNull();
+});
+
+test("locks duplicate restart after an ambiguous start POST network failure", async () => {
+  mockFetch(MOCK_SNAPSHOT);
+  window.confirm = mock(() => true);
+  let runCalls = 0;
+  const fetchMock = mock((url: string | URL | Request) => {
+    const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
+    if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
+    if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
+    if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ macroId: 7 })));
+    if (path === "/api/run/7?history=1") { runCalls++; return Promise.reject(new Error("network lost")); }
+    return Promise.resolve(new Response("[]"));
+  });
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  const { ProxmoxPage } = await import("./proxmox-page?restart-network=" + Math.random());
+  render(<ProxmoxPage />);
+  const button = await screen.findByRole("button", { name: "Restart LXC container nginx-ct (200)" });
+  fireEvent.click(button);
+  expect(await screen.findByText(/restart outcome unknown; duplicate restart blocked/)).toBeTruthy();
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(runCalls).toBe(1);
+  expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/pve/guests/restart")).toHaveLength(1);
+});
+
+test("shows failed terminal history and permits a deliberate retry", async () => {
+  mockFetch(MOCK_SNAPSHOT);
+  window.confirm = mock(() => true);
+  let historyId = 80;
+  const fetchMock = mock((url: string | URL | Request) => {
+    const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
+    if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
+    if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
+    if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ macroId: 7 })));
+    if (path === "/api/run/7?history=1") return Promise.resolve(new Response(JSON.stringify({ historyId: historyId++ })));
+    if (path.startsWith("/api/history/")) return Promise.resolve(new Response(JSON.stringify({ id: Number(path.split("/").pop()), status: "failed" })));
+    return Promise.resolve(new Response("[]"));
+  });
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  const { ProxmoxPage } = await import("./proxmox-page?restart-terminal-failed=" + Math.random());
+  render(<ProxmoxPage />);
+  const button = await screen.findByRole("button", { name: "Restart LXC container nginx-ct (200)" });
+  fireEvent.click(button);
+  expect(await screen.findByText((_, element) => element?.textContent?.startsWith("nginx-ct: restart failed") ?? false)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "View history #80" }).getAttribute("href")).toBe("/history/80");
+  fireEvent.click(button);
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url) === "/api/pve/guests/restart")).toHaveLength(2));
+});
+
 test("pins only LXC rows, restores pins after remount, and restarts the exact guest", async () => {
   mockFetch(MOCK_SNAPSHOT);
   window.confirm = mock(() => true);
@@ -297,6 +391,9 @@ test("pins only LXC rows, restores pins after remount, and restarts the exact gu
 
   const first = render(<ProxmoxPage />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Pin LXC container nginx-ct (200)" })).toBeTruthy());
+  const pinControl = screen.getByRole("button", { name: "Pin LXC container nginx-ct (200)" });
+  expect(pinControl.textContent).toBe("push_pin");
+  expect(pinControl.querySelector('[aria-hidden="true"]')).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: /VMs/ }));
   expect(within(screen.getByRole("tabpanel", { name: /VMs/ })).queryByRole("button", { name: /Pin VM/ })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: /LXC/ }));
@@ -308,12 +405,16 @@ test("pins only LXC rows, restores pins after remount, and restarts the exact gu
   render(<ProxmoxPage />);
   await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned LXC" })).toBeTruthy());
   const pinnedSection = screen.getByRole("region", { name: "Pinned LXC" });
+  const unpinControl = within(pinnedSection).getByRole("button", { name: "Unpin LXC container nginx-ct (200)" });
+  expect(unpinControl.textContent).toBe("push_pin");
+  expect(unpinControl.querySelector('[aria-hidden="true"]')).toBeTruthy();
+  expect(unpinControl.parentElement?.firstElementChild).toBe(unpinControl);
   fireEvent.click(within(pinnedSection).getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/pve/guests/restart", expect.objectContaining({
     method: "POST",
     body: JSON.stringify({ endpointId: 1, node: "pve-1", vmid: 200, type: "lxc" }),
   })));
-  fireEvent.click(within(pinnedSection).getByRole("button", { name: "Unpin LXC container nginx-ct (200)" }));
+  fireEvent.click(unpinControl);
   await waitFor(() => expect(screen.queryByRole("heading", { name: "Pinned LXC" })).toBeNull());
 });
 

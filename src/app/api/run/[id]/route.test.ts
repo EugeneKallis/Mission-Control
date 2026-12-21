@@ -121,4 +121,24 @@ describe("POST /api/run/[id]", () => {
     // Give the unhandled rejection handler a tick
     await new Promise((resolve) => setTimeout(resolve, 5));
   });
+
+  test("opt-in history mode responds as soon as the running row exists", async () => {
+    let finish!: () => void;
+    runMacroMock = mock((_id: number, _by: string, onCreated: (id: number) => void) => {
+      return new Promise((resolve) => { finish = () => resolve({ historyId: 91, status: "success" }); onCreated(91); });
+    });
+    const { POST } = await loadRoute();
+    const response = await POST(getRequest("/api/run/42?history=1"), { params: Promise.resolve({ id: "42" }) });
+    expect(status(response)).toBe(200);
+    expect(await jsonBody(response)).toEqual({ ok: true, macroId: 42, historyId: 91 });
+    finish();
+  });
+
+  test("opt-in history mode returns pre-history runner failures", async () => {
+    runMacroMock = mock(async () => { throw new Error("runner failed"); });
+    const { POST } = await loadRoute();
+    const response = await POST(getRequest("/api/run/42?history=1"), { params: Promise.resolve({ id: "42" }) });
+    expect(status(response)).toBe(500);
+    expect(await jsonBody(response)).toEqual({ error: "Unable to start macro" });
+  });
 });

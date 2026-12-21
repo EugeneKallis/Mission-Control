@@ -353,6 +353,26 @@ describe("NodeCard search behavior", () => {
     expect(screen.getByRole("button", { name: "Restart VM alpha (101)" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restart VM Zulu (202)" })).toBeNull();
   });
+
+  test("shows a named spinner and disables restart while that guest is active", () => {
+    render(<NodeCard node={node} endpointName="Main Cluster" onRestartGuest={() => {}} isRestarting={(guest) => guest.vmid === 101} />);
+    const button = screen.getByRole("button", { name: "Restart LXC container alpha (101)" });
+    expect(button).toBeDisabled();
+    expect(button.textContent).toContain("Restarting");
+    expect(button.querySelector("span[aria-hidden='true']")).toBeTruthy();
+  });
+
+  test("places an icon-only pin control in the first LXC table cell", () => {
+    render(<NodeCard node={node} endpointName="Main Cluster" pinnedLxc={[]} onToggleLxcPin={() => {}} />);
+    const table = screen.getByRole("table", { name: /LXC/ });
+    const header = table.querySelector('[role="row"]')!;
+    expect(header.querySelector('[role="columnheader"]')?.textContent).toBe("Pin");
+    const row = table.querySelector('[role="row"]:not(:first-child)')!;
+    const pin = within(row as HTMLElement).getByRole("button", { name: /Pin LXC container/ });
+    expect(row.firstElementChild?.contains(pin)).toBe(true);
+    expect(pin.textContent).toBe("push_pin");
+    expect(pin.querySelector('[aria-hidden="true"]')).toBeTruthy();
+  });
 });
 
 describe("Proxmox sorting helpers", () => {

@@ -22,6 +22,8 @@ interface NodeCardProps {
   onRestartGuest?: (request: GuestRestartRequest) => void;
   pinnedLxc?: string[];
   onToggleLxcPin?: (vmid: number) => void;
+  isRestarting?: (guest: PveGuest) => boolean;
+  isRestartBlocked?: (guest: PveGuest) => boolean;
 }
 
 function alertClassForPve(
@@ -280,6 +282,8 @@ function GuestRow({
   onRestartGuest,
   pinned = false,
   onTogglePin,
+  restarting = false,
+  blocked = false,
 }: {
   guest: PveGuest;
   nodeName: string;
@@ -287,12 +291,21 @@ function GuestRow({
   onRestartGuest?: (request: GuestRestartRequest) => void;
   pinned?: boolean;
   onTogglePin?: (vmid: number) => void;
+  restarting?: boolean;
+  blocked?: boolean;
 }) {
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const alerts = guest.status === "running" ? guestAlerts(guest, effectiveThresholds) : [];
   const alertClass = alerts.length > 0 ? rowClassForGuest(guest, effectiveThresholds) : "";
   return (
     <div role="row" className={`flex items-center gap-3 px-4 py-2.5 hover:bg-surface-container/50 rounded-[var(--radius-button)] transition-colors ${alertClass}`}>
+      {guest.type === "lxc" && onTogglePin && (
+        <span role="cell" className="w-8 shrink-0 text-left">
+          <button type="button" onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-button)] transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${pinned ? "text-primary" : "text-on-surface-variant"}`}>
+            <span className="material-symbols-outlined text-lg" aria-hidden="true">push_pin</span>
+          </button>
+        </span>
+      )}
       <span role="cell" className="text-on-surface-variant text-xs font-mono w-12 shrink-0">{guest.vmid}</span>
       <span role="cell" className="flex-1 text-sm font-medium text-on-surface truncate">{guest.name}</span>
       <span role="cell"><StatusPill status={guest.status} /></span>
@@ -326,23 +339,17 @@ function GuestRow({
       )}
       {onRestartGuest && (
         <span role="cell" className="w-20 shrink-0 text-right">
-          {guest.status === "running" && (
+          {(guest.status === "running" || restarting) && (
             <button
               type="button"
               onClick={() => onRestartGuest({ node: nodeName, vmid: guest.vmid, type: guest.type, name: guest.name })}
               className="px-2 py-1 text-xs font-medium text-warning hover:text-warning/80 hover:bg-warning/10 rounded-[var(--radius-button)] transition-colors"
               aria-label={`Restart ${guest.type === "vm" ? "VM" : "LXC container"} ${guest.name} (${guest.vmid})`}
+              disabled={restarting || blocked}
             >
-              Restart
+              {restarting ? <><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent align-[-2px] mr-1" aria-hidden="true" />Restarting</> : "Restart"}
             </button>
           )}
-        </span>
-      )}
-      {guest.type === "lxc" && onTogglePin && (
-        <span role="cell" className="w-16 shrink-0 text-right">
-          <button type="button" onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className="px-2 py-1 text-xs text-primary hover:bg-primary/10 rounded-[var(--radius-button)]">
-            {pinned ? "Unpin" : "Pin"}
-          </button>
         </span>
       )}
     </div>
@@ -407,6 +414,8 @@ function GuestTable({
   onRestartGuest,
   pinnedLxc,
   onToggleLxcPin,
+  isRestarting,
+  isRestartBlocked,
 }: {
   guests: PveGuest[];
   scope: string;
@@ -418,10 +427,13 @@ function GuestTable({
   onRestartGuest?: (request: GuestRestartRequest) => void;
   pinnedLxc?: string[];
   onToggleLxcPin?: (vmid: number) => void;
+  isRestarting?: (guest: PveGuest) => boolean;
+  isRestartBlocked?: (guest: PveGuest) => boolean;
 }) {
   return (
     <div role="table" aria-label={scope}>
       <div role="row" className="flex items-center gap-3 px-4 py-1.5 text-[10px] text-on-surface-variant uppercase tracking-wide">
+        {onToggleLxcPin && guests.some((guest) => guest.type === "lxc") && <span role="columnheader" className="w-8 shrink-0">Pin</span>}
         <SortHeader label="ID" scope={scope} sortKey="vmid" sort={sort} onSort={onSort} className="w-12 shrink-0" />
         <SortHeader label="Name" scope={scope} sortKey="name" sort={sort} onSort={onSort} className="flex-1" />
         <SortHeader label="Status" scope={scope} sortKey="status" sort={sort} onSort={onSort} className="w-16 shrink-0" />
@@ -430,18 +442,17 @@ function GuestTable({
         <SortHeader label="Disk" scope={scope} sortKey="disk" sort={sort} onSort={onSort} className="w-32 shrink-0 hidden lg:flex" />
         <SortHeader label="Uptime" scope={scope} sortKey="uptime" sort={sort} onSort={onSort} className="w-14 shrink-0 hidden xl:flex" />
         {onRestartGuest && <span role="columnheader" className="w-20 shrink-0 text-right">Action</span>}
-        {onToggleLxcPin && guests.some((guest) => guest.type === "lxc") && <span role="columnheader" className="w-16 shrink-0 text-right">Pin</span>}
       </div>
       {guests.length === 0 ? (
         <p className="text-on-surface-variant text-sm py-4 text-center">{emptyText}</p>
       ) : (
-        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} pinned={pinnedLxc?.includes(String(guest.vmid)) ?? false} onTogglePin={onToggleLxcPin} />)
+        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} pinned={pinnedLxc?.includes(String(guest.vmid)) ?? false} onTogglePin={onToggleLxcPin} restarting={isRestarting?.(guest)} blocked={isRestartBlocked?.(guest)} />)
       )}
     </div>
   );
 }
 
-export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest, pinnedLxc, onToggleLxcPin }: NodeCardProps) {
+export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest, pinnedLxc, onToggleLxcPin, isRestarting, isRestartBlocked }: NodeCardProps) {
   const id = useId();
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const [expanded, setExpanded] = useState(true);
@@ -717,6 +728,8 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                     onToggleLxcPin={onToggleLxcPin}
                     thresholds={thresholds}
                     onRestartGuest={onRestartGuest}
+                    isRestarting={isRestarting}
+                    isRestartBlocked={isRestartBlocked}
                   />
                 </div>
               )}
@@ -731,6 +744,8 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                     nodeName={n.node}
                     thresholds={thresholds}
                     onRestartGuest={onRestartGuest}
+                    isRestarting={isRestarting}
+                    isRestartBlocked={isRestartBlocked}
                   />
                 </div>
               )}

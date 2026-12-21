@@ -33,7 +33,31 @@ export async function POST(
     );
   }
 
-  // Fire-and-forget: don't await — runMacro streams via the bus
+  if (new URL(request.url).searchParams.get("history") === "1") {
+    // Reply once the running history row exists, while keeping a rejection
+    // handler attached for errors that happen after that point.
+    let resolveHistory!: (id: number) => void;
+    const created = new Promise<number>((resolve) => { resolveHistory = resolve; });
+    const run = runMacro(parsed.data.id, "user", (historyId) => {
+      resolveHistory(historyId);
+    });
+    try {
+      const outcome = await Promise.race([
+        created.then((historyId) => ({ historyId })),
+        run.then(() => ({ finishedWithoutHistory: true as const })),
+      ]);
+      if ("finishedWithoutHistory" in outcome) {
+        return NextResponse.json({ error: "Unable to start macro" }, { status: 500 });
+      }
+      void run.catch((err) => console.error(`[runMacro] Runner error for macro ${parsed.data.id}:`, err));
+      return NextResponse.json({ ok: true, macroId: parsed.data.id, historyId: outcome.historyId });
+    } catch (err) {
+      console.error(`[runMacro] Failed before history for macro ${parsed.data.id}:`, err);
+      return NextResponse.json({ error: "Unable to start macro" }, { status: 500 });
+    }
+  }
+
+  // Legacy fire-and-forget behavior for existing callers.
   runMacro(parsed.data.id, "user").catch((err) => {
     console.error(`[runMacro] Unhandled runner error for macro ${parsed.data.id}:`, err);
   });

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { NodeCard, matchNodeQuery, type GuestRestartRequest } from "./node-card";
 import { EndpointSettings } from "./endpoint-settings";
 import { PveThresholdsModal } from "./pve-thresholds-modal";
@@ -57,11 +56,15 @@ function EndpointStatusPill({ online }: { online: boolean }) {
 }
 
 export function ProxmoxPage() {
-  const router = useRouter();
   const toast = useToast();
   const [status, setStatus] = useState<PveClusterStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [restartStates, setRestartStates] = useState<Record<string, { state: "running" | "success" | "failed" | "unknown"; historyId?: number; guestName: string }>>({});
+  const activeRestarts = useRef(new Map<string, AbortController>());
+  const ambiguousRestarts = useRef(new Set<string>());
+  const mounted = useRef(false);
   const [endpoints, setEndpoints] = useState<PveEndpointConfig[]>([]);
   const [configOpen, setConfigOpen] = useState(false);
   const [thresholdsOpen, setThresholdsOpen] = useState(false);
@@ -115,6 +118,11 @@ export function ProxmoxPage() {
   }, []);
 
   // Fetch on mount
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; activeRestarts.current.forEach((controller) => controller.abort()); activeRestarts.current.clear(); };
+  }, []);
+
   useEffect(() => {
     fetchStatus();
     fetchEndpoints();
@@ -211,8 +219,16 @@ export function ProxmoxPage() {
   }, [fetchStatus, fetchEndpoints, fetchThresholds]);
 
   const handleRestartGuest = useCallback(async (endpointId: number, endpointName: string, guest: GuestRestartRequest) => {
+    const key = `${endpointId}:${guest.type}:${guest.vmid}`;
+    if (activeRestarts.current.has(key) || ambiguousRestarts.current.has(key)) return;
     const guestType = guest.type === "vm" ? "VM" : "LXC container";
     if (!window.confirm(`Restart ${guestType} ${guest.name} (ID ${guest.vmid}) on endpoint ${endpointName}, node ${guest.node}?`)) return;
+    const controller = new AbortController();
+    activeRestarts.current.set(key, controller);
+    let startAttempted = false;
+    let historyId: number | undefined;
+    setRestartStates((current) => ({ ...current, [key]: { state: "running", guestName: guest.name } }));
+    setActionError(null);
 
     try {
       const res = await fetch("/api/pve/guests/restart", {
@@ -225,15 +241,57 @@ export function ProxmoxPage() {
           type: guest.type,
         }),
       });
+      if (!mounted.current) return;
       const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      router.push(`/?run_macro=${body.macroId}`);
+      if (typeof body.macroId !== "number" || !Number.isSafeInteger(body.macroId) || body.macroId <= 0) throw new Error("Invalid macro ID");
+      if (!mounted.current) return;
+      if (activeRestarts.current.get(key) !== controller || controller.signal.aborted) return;
+      startAttempted = true;
+      const start = await fetch(`/api/run/${body.macroId}?history=1`, { method: "POST", signal: controller.signal });
+      if (!mounted.current || activeRestarts.current.get(key) !== controller || controller.signal.aborted) return;
+      const started = await start.json().catch(() => ({ error: `HTTP ${start.status}` }));
+      if (!start.ok || typeof started.historyId !== "number" || !Number.isSafeInteger(started.historyId) || started.historyId <= 0) throw new Error(started.error || "Invalid history ID");
+      historyId = started.historyId;
+      setRestartStates((current) => ({ ...current, [key]: { state: "running", historyId, guestName: guest.name } }));
+      const deadline = Date.now() + 120_000;
+      const trackingSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]);
+      let terminal: "success" | "failed" | null = null;
+      while (Date.now() < deadline && !trackingSignal.aborted) {
+        if (!mounted.current || activeRestarts.current.get(key) !== controller || trackingSignal.aborted) return;
+        try {
+          const historyRes = await fetch(`/api/history/${historyId}`, { signal: trackingSignal });
+          if (!historyRes.ok) throw new Error("History unavailable");
+          const history = await historyRes.json();
+          if (typeof history.id !== "number" || !Number.isSafeInteger(history.id) || history.id !== historyId) throw new Error("History ID mismatch");
+          if (["success", "completed"].includes(history.status)) { terminal = "success"; break; }
+          if (["failed", "error"].includes(history.status)) { terminal = "failed"; break; }
+        } catch { /* retry until the bounded tracking window expires */ }
+        if (!terminal && !trackingSignal.aborted) await new Promise<void>((resolve) => setTimeout(resolve, Math.min(1500, Math.max(0, deadline - Date.now()))));
+      }
+      const result = terminal ?? "unknown";
+      if (mounted.current) {
+        if (result === "unknown") ambiguousRestarts.current.add(key);
+        else ambiguousRestarts.current.delete(key);
+        setRestartStates((current) => ({ ...current, [key]: { state: result, historyId, guestName: guest.name } }));
+        toast?.showToast(terminal === "success" ? `${guestType} ${guest.name} restarted` : terminal === "failed" ? `Restart failed for ${guest.name}` : `Restart status unknown for ${guest.name}`, terminal === "success" ? "success" : "error");
+        if (terminal) void fetchStatus();
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      toast?.showToast(`Unable to prepare restart: ${message}`, "error");
+      if (startAttempted) {
+        ambiguousRestarts.current.add(key);
+        if (mounted.current) setRestartStates((current) => ({ ...current, [key]: { state: "unknown", historyId, guestName: guest.name } }));
+      } else {
+        if (mounted.current) setRestartStates((current) => { const next = { ...current }; delete next[key]; return next; });
+      }
+      if (mounted.current && !ambiguousRestarts.current.has(key)) setActionError(message);
+      toast?.showToast(ambiguousRestarts.current.has(key) ? `Restart outcome unknown for ${guest.name}` : `Unable to prepare restart: ${message}`, "error");
+    } finally {
+      activeRestarts.current.delete(key);
+      if (mounted.current && activeRestarts.current.get(key) === controller) setRestartStates((current) => current[key]?.state === "running" ? { ...current, [key]: { state: startAttempted ? "unknown" : "failed", historyId, guestName: guest.name } } : current);
     }
-  }, [router, toast]);
+  }, [fetchStatus, toast]);
 
   // ── Search filtering (client-side) ──────────────────────────────────────
 
@@ -365,6 +423,11 @@ export function ProxmoxPage() {
           <span>{status ? `Refresh failed — showing last known status. ${error}` : error}</span>
         </div>
       )}
+      {actionError && <div role="alert" className="mx-6 mt-4 px-4 py-3 rounded-[var(--radius-card)] text-sm text-error bg-error/10 border border-error/30">Restart unavailable: {actionError}</div>}
+      {Object.entries(restartStates).map(([key, result]) => <div key={key} role={result.state === "running" ? "status" : undefined} aria-live={result.state === "running" ? "polite" : undefined} className={`mx-6 mt-3 px-4 py-3 rounded-[var(--radius-card)] text-sm border ${result.state === "success" ? "text-success bg-success/10 border-success/30" : result.state === "running" ? "text-on-surface-variant bg-surface-container border-outline-variant/30" : "text-error bg-error/10 border-error/30"}`}>
+        {result.state === "running" ? <><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent align-[-2px] mr-2" aria-hidden="true" />Restart running for {result.guestName}{result.historyId ? ` (history #${result.historyId})` : "…"}</> : result.state === "success" ? `${result.guestName}: restart completed` : result.state === "failed" ? `${result.guestName}: restart failed` : `${result.guestName}: restart outcome unknown; duplicate restart blocked`}
+        {result.historyId && <> · <a className="underline" href={`/history/${result.historyId}`}>View history #{result.historyId}</a></>}
+      </div>)}
 
       {/* Per-endpoint errors — shown alongside data */}
       {hasEndpoints && status.endpoints.some((ep) => !ep.online) && (
@@ -393,10 +456,12 @@ export function ProxmoxPage() {
             <ul className="space-y-1">
               {pinnedLxc.map(({ ep, node, guest, endpointName }) => (
                 <li key={`${ep.id}:${guest.vmid}`} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-container px-3 py-2 text-xs">
+                  <button type="button" onClick={() => toggleLxcPin(ep.id, guest.vmid)} aria-label={`Unpin LXC container ${guest.name} (${guest.vmid})`} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-button)] text-primary transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                    <span className="material-symbols-outlined text-lg" aria-hidden="true">push_pin</span>
+                  </button>
                   <span className="font-semibold text-on-surface">{guest.name} ({guest.vmid})</span>
                   <span className="text-on-surface-variant">{endpointName} / {node.node} / {guest.status}</span>
-                  {guest.status === "running" && <button type="button" onClick={() => handleRestartGuest(ep.id, endpointName, { node: node.node, vmid: guest.vmid, type: "lxc", name: guest.name })} aria-label={`Restart LXC container ${guest.name} (${guest.vmid})`} className="ml-auto rounded px-2 py-1 text-primary hover:bg-primary/10">Restart</button>}
-                  <button type="button" onClick={() => toggleLxcPin(ep.id, guest.vmid)} aria-label={`Unpin LXC container ${guest.name} (${guest.vmid})`} className="rounded px-2 py-1 text-on-surface-variant hover:bg-surface-container-high">Unpin</button>
+                  {(guest.status === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running") && <button type="button" disabled={restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "unknown"} onClick={() => handleRestartGuest(ep.id, endpointName, { node: node.node, vmid: guest.vmid, type: "lxc", name: guest.name })} aria-label={`Restart LXC container ${guest.name} (${guest.vmid})`} className="ml-auto rounded px-2 py-1 text-primary hover:bg-primary/10">{restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" ? <><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent align-[-2px] mr-1" aria-hidden="true" />Restarting…</> : "Restart"}</button>}
                 </li>
               ))}
             </ul>
@@ -485,6 +550,8 @@ export function ProxmoxPage() {
                       thresholds={thresholds}
                       breachOnly={breachOnly}
                       onRestartGuest={(guest) => handleRestartGuest(ep.id, endpointName, guest)}
+                      isRestarting={(guest) => restartStates[`${ep.id}:${guest.type}:${guest.vmid}`]?.state === "running"}
+                      isRestartBlocked={(guest) => restartStates[`${ep.id}:${guest.type}:${guest.vmid}`]?.state === "unknown"}
                       pinnedLxc={lxcPins.filter((pin) => pin.startsWith(`${ep.id}:`)).map((pin) => pin.slice(`${ep.id}:`.length))}
                       onToggleLxcPin={(vmid) => toggleLxcPin(ep.id, vmid)}
                     />
