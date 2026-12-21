@@ -20,6 +20,8 @@ interface NodeCardProps {
   thresholds?: PveThresholds;
   breachOnly?: boolean;
   onRestartGuest?: (request: GuestRestartRequest) => void;
+  pinnedLxc?: string[];
+  onToggleLxcPin?: (vmid: number) => void;
 }
 
 function alertClassForPve(
@@ -276,11 +278,15 @@ function GuestRow({
   nodeName,
   thresholds,
   onRestartGuest,
+  pinned = false,
+  onTogglePin,
 }: {
   guest: PveGuest;
   nodeName: string;
   thresholds?: PveThresholds;
   onRestartGuest?: (request: GuestRestartRequest) => void;
+  pinned?: boolean;
+  onTogglePin?: (vmid: number) => void;
 }) {
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const alerts = guest.status === "running" ? guestAlerts(guest, effectiveThresholds) : [];
@@ -330,6 +336,13 @@ function GuestRow({
               Restart
             </button>
           )}
+        </span>
+      )}
+      {guest.type === "lxc" && onTogglePin && (
+        <span role="cell" className="w-16 shrink-0 text-right">
+          <button type="button" onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className="px-2 py-1 text-xs text-primary hover:bg-primary/10 rounded-[var(--radius-button)]">
+            {pinned ? "Unpin" : "Pin"}
+          </button>
         </span>
       )}
     </div>
@@ -392,6 +405,8 @@ function GuestTable({
   nodeName,
   thresholds,
   onRestartGuest,
+  pinnedLxc,
+  onToggleLxcPin,
 }: {
   guests: PveGuest[];
   scope: string;
@@ -401,6 +416,8 @@ function GuestTable({
   nodeName: string;
   thresholds?: PveThresholds;
   onRestartGuest?: (request: GuestRestartRequest) => void;
+  pinnedLxc?: string[];
+  onToggleLxcPin?: (vmid: number) => void;
 }) {
   return (
     <div role="table" aria-label={scope}>
@@ -413,17 +430,18 @@ function GuestTable({
         <SortHeader label="Disk" scope={scope} sortKey="disk" sort={sort} onSort={onSort} className="w-32 shrink-0 hidden lg:flex" />
         <SortHeader label="Uptime" scope={scope} sortKey="uptime" sort={sort} onSort={onSort} className="w-14 shrink-0 hidden xl:flex" />
         {onRestartGuest && <span role="columnheader" className="w-20 shrink-0 text-right">Action</span>}
+        {onToggleLxcPin && guests.some((guest) => guest.type === "lxc") && <span role="columnheader" className="w-16 shrink-0 text-right">Pin</span>}
       </div>
       {guests.length === 0 ? (
         <p className="text-on-surface-variant text-sm py-4 text-center">{emptyText}</p>
       ) : (
-        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} />)
+        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} pinned={pinnedLxc?.includes(String(guest.vmid)) ?? false} onTogglePin={onToggleLxcPin} />)
       )}
     </div>
   );
 }
 
-export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest }: NodeCardProps) {
+export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest, pinnedLxc, onToggleLxcPin }: NodeCardProps) {
   const id = useId();
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const [expanded, setExpanded] = useState(true);
@@ -695,6 +713,8 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                     onSort={(key) => setLxcSort((current) => nextSort(current, key))}
                     emptyText={breachOnly ? "No LXC containers are breaching thresholds" : queryActive ? "No LXC containers match the search" : "No LXC containers on this node"}
                     nodeName={n.node}
+                    pinnedLxc={pinnedLxc}
+                    onToggleLxcPin={onToggleLxcPin}
                     thresholds={thresholds}
                     onRestartGuest={onRestartGuest}
                   />

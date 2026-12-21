@@ -276,9 +276,45 @@ test("identifies the endpoint and node in restart confirmation", async () => {
 
   render(<ProxmoxPage />);
   await waitFor(() => expect(screen.getByRole("button", { name: "Restart LXC container nginx-ct (200)" })).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
+  fireEvent.click(within(screen.getByRole("table", { name: /LXC containers/ })).getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
 
   expect(window.confirm).toHaveBeenCalledWith("Restart LXC container nginx-ct (ID 200) on endpoint Main Cluster, node pve-1?");
+});
+
+test("pins only LXC rows, restores pins after remount, and restarts the exact guest", async () => {
+  mockFetch(MOCK_SNAPSHOT);
+  window.confirm = mock(() => true);
+  const fetchMock = mock((url: string | URL | Request) => {
+    const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
+    if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
+    if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
+    if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ macroId: 42 })));
+    return Promise.resolve(new Response("[]"));
+  });
+  globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  const { ProxmoxPage } = await import("./proxmox-page?pins=" + Math.random());
+
+  const first = render(<ProxmoxPage />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Pin LXC container nginx-ct (200)" })).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: /VMs/ }));
+  expect(within(screen.getByRole("tabpanel", { name: /VMs/ })).queryByRole("button", { name: /Pin VM/ })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: /LXC/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Pin LXC container nginx-ct (200)" }));
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned LXC" })).toBeTruthy());
+  expect(screen.getByText(/Main Cluster.*pve-1.*running/)).toBeTruthy();
+  first.unmount();
+
+  render(<ProxmoxPage />);
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned LXC" })).toBeTruthy());
+  const pinnedSection = screen.getByRole("region", { name: "Pinned LXC" });
+  fireEvent.click(within(pinnedSection).getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/pve/guests/restart", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ endpointId: 1, node: "pve-1", vmid: 200, type: "lxc" }),
+  })));
+  fireEvent.click(within(pinnedSection).getByRole("button", { name: "Unpin LXC container nginx-ct (200)" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Pinned LXC" })).toBeNull());
 });
 
 test("renders error state on fetch failure (no data)", async () => {

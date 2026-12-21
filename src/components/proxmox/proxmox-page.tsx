@@ -9,6 +9,16 @@ import { DEFAULT_PVE_THRESHOLDS, buildThresholds, countPveAlerts, nodeHasBreach,
 import { useToast } from "@/components/toast-provider";
 import type { PveClusterStatus, PveNodeDetail, PveEndpointConfig, PveRawNodeSnapshot } from "./proxmox-types";
 
+const LXC_PINS_KEY = "mission-control:lxc-pins:v1";
+function readLxcPins(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(LXC_PINS_KEY) ?? "[]");
+    return Array.isArray(value) ? value.filter((pin): pin is string => typeof pin === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Convert a raw API node snapshot to the UI detail shape */
 function detailFromApi(node: PveRawNodeSnapshot): PveNodeDetail {
   return {
@@ -58,6 +68,7 @@ export function ProxmoxPage() {
   const [thresholds, setThresholds] = useState<PveThresholds>(DEFAULT_PVE_THRESHOLDS);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [lxcPins, setLxcPins] = useState<string[]>(() => readLxcPins());
   const [breachOnly, setBreachOnly] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -110,6 +121,11 @@ export function ProxmoxPage() {
     fetchThresholds();
   }, [fetchStatus, fetchEndpoints, fetchThresholds]);
 
+  const updateLxcPins = useCallback((next: string[]) => {
+    setLxcPins(next);
+    try { localStorage.setItem(LXC_PINS_KEY, JSON.stringify(next)); } catch { /* storage may be blocked */ }
+  }, []);
+
   // Poll status every 30s
   useEffect(() => {
     const interval = setInterval(fetchStatus, 30_000);
@@ -130,6 +146,15 @@ export function ProxmoxPage() {
       )
     : 0;
   const totalEndpoints = hasEndpoints ? status.endpoints.length : endpoints.length;
+  const pinnedLxc = useMemo(() => (status?.endpoints ?? []).flatMap((ep) => ep.nodes.flatMap((node) =>
+    node.containers.filter((guest) => lxcPins.includes(`${ep.id}:${guest.vmid}`))
+      .map((guest) => ({ ep, node, guest, endpointName: endpoints.find((item) => item.id === ep.id)?.name ?? ep.name })),
+  )), [status, endpoints, lxcPins]);
+
+  const toggleLxcPin = useCallback((endpointId: number, vmid: number) => {
+    const id = `${endpointId}:${vmid}`;
+    updateLxcPins(lxcPins.includes(id) ? lxcPins.filter((pin) => pin !== id) : [...lxcPins, id]);
+  }, [lxcPins, updateLxcPins]);
   const breachCount = hasEndpoints ? countPveAlerts(status.endpoints, thresholds).count : 0;
   const showBreachFilter = hasEndpoints && breachCount > 0;
 
@@ -362,6 +387,21 @@ export function ProxmoxPage() {
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+        {pinnedLxc.length > 0 && (
+          <section aria-labelledby="pinned-lxc-heading" className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container/40 p-3">
+            <h2 id="pinned-lxc-heading" className="mb-2 text-sm font-semibold text-on-surface">Pinned LXC</h2>
+            <ul className="space-y-1">
+              {pinnedLxc.map(({ ep, node, guest, endpointName }) => (
+                <li key={`${ep.id}:${guest.vmid}`} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-container px-3 py-2 text-xs">
+                  <span className="font-semibold text-on-surface">{guest.name} ({guest.vmid})</span>
+                  <span className="text-on-surface-variant">{endpointName} / {node.node} / {guest.status}</span>
+                  {guest.status === "running" && <button type="button" onClick={() => handleRestartGuest(ep.id, endpointName, { node: node.node, vmid: guest.vmid, type: "lxc", name: guest.name })} aria-label={`Restart LXC container ${guest.name} (${guest.vmid})`} className="ml-auto rounded px-2 py-1 text-primary hover:bg-primary/10">Restart</button>}
+                  <button type="button" onClick={() => toggleLxcPin(ep.id, guest.vmid)} aria-label={`Unpin LXC container ${guest.name} (${guest.vmid})`} className="rounded px-2 py-1 text-on-surface-variant hover:bg-surface-container-high">Unpin</button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {loading ? (
           <div className="flex items-center justify-center h-32 text-on-surface-variant text-sm">
             Loading cluster status...
@@ -445,6 +485,8 @@ export function ProxmoxPage() {
                       thresholds={thresholds}
                       breachOnly={breachOnly}
                       onRestartGuest={(guest) => handleRestartGuest(ep.id, endpointName, guest)}
+                      pinnedLxc={lxcPins.filter((pin) => pin.startsWith(`${ep.id}:`)).map((pin) => pin.slice(`${ep.id}:`.length))}
+                      onToggleLxcPin={(vmid) => toggleLxcPin(ep.id, vmid)}
                     />
                   ))
                 )}
