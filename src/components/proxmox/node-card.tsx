@@ -298,7 +298,7 @@ function GuestRow({
   const alerts = guest.status === "running" ? guestAlerts(guest, effectiveThresholds) : [];
   const alertClass = alerts.length > 0 ? rowClassForGuest(guest, effectiveThresholds) : "";
   return (
-    <div role="row" className={`flex items-center gap-3 px-4 py-2.5 hover:bg-surface-container/50 rounded-[var(--radius-button)] transition-colors ${alertClass}`}>
+    <div role="row" className={`flex items-center gap-0 px-1 py-2.5 @[30rem]/guest-table:gap-3 @[30rem]/guest-table:px-4 hover:bg-surface-container/50 rounded-[var(--radius-button)] transition-colors ${alertClass}`}>
       {guest.type === "lxc" && onTogglePin && (
         <span role="cell" className="w-8 shrink-0 text-left">
           <button type="button" onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-button)] transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${pinned ? "text-primary" : "text-on-surface-variant"}`}>
@@ -306,44 +306,42 @@ function GuestRow({
           </button>
         </span>
       )}
-      <span role="cell" className="text-on-surface-variant text-xs font-mono w-12 shrink-0">{guest.vmid}</span>
-      <span role="cell" className="flex-1 text-sm font-medium text-on-surface truncate">{guest.name}</span>
-      <span role="cell"><StatusPill status={guest.status} /></span>
-      <div role="cell" className="w-24 shrink-0 hidden sm:block">
+      <span role="cell" className="text-on-surface-variant text-xs font-mono w-8 @[30rem]/guest-table:w-12 shrink-0">{guest.vmid}</span>
+      <div role="cell" className="flex-1 min-w-0 text-sm font-medium text-on-surface">
+        <span className="block truncate">{guest.name}</span>
+        {alerts.length > 0 && <BreachReasonChips alerts={alerts} thresholds={effectiveThresholds} />}
+      </div>
+      <span role="cell" className="w-14 @[30rem]/guest-table:w-16 shrink-0"><StatusPill status={guest.status} /></span>
+      <div role="cell" className="hidden w-32 shrink-0 @[26rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
           <span className="text-xs text-on-surface-variant w-8 text-right">{(guest.cpu * 100).toFixed(0)}%</span>
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
             <ProgressBar value={guest.cpu * guest.cpus * 100} max={guest.cpus * 100} thresholds={thresholds} metric="cpu" baseColor="bg-primary" />
           </div>
         </div>
       </div>
-      <div role="cell" className="w-32 shrink-0 hidden md:block">
+      <div role="cell" className="hidden w-56 shrink-0 @[48rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
-          <ProgressBar value={guest.mem} max={guest.maxmem} thresholds={thresholds} metric="memory" baseColor="bg-secondary" />
-          <span className="text-xs text-on-surface-variant w-20 text-right">{humanBytes(guest.mem)}/{humanBytes(guest.maxmem)}</span>
+          <div className="min-w-0 flex-1"><ProgressBar value={guest.mem} max={guest.maxmem} thresholds={thresholds} metric="memory" baseColor="bg-secondary" /></div>
+          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant">{humanBytes(guest.mem)}/{humanBytes(guest.maxmem)}</span>
         </div>
       </div>
-      <div role="cell" className="w-32 shrink-0 hidden lg:block">
+      <div role="cell" className="hidden w-56 shrink-0 @[60rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
-          <ProgressBar value={guest.disk} max={guest.maxdisk} thresholds={thresholds} metric="storage" baseColor="bg-success" />
-          <span className="text-xs text-on-surface-variant w-20 text-right">{humanBytes(guest.disk)}/{humanBytes(guest.maxdisk)}</span>
+          <div className="min-w-0 flex-1"><ProgressBar value={guest.disk} max={guest.maxdisk} thresholds={thresholds} metric="storage" baseColor="bg-success" /></div>
+          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant">{humanBytes(guest.disk)}/{humanBytes(guest.maxdisk)}</span>
         </div>
       </div>
-      <span role="cell" className="text-xs text-on-surface-variant/60 w-14 text-right shrink-0 hidden xl:block">
+      <span role="cell" className="hidden w-20 shrink-0 text-right text-xs text-on-surface-variant/60 @[70rem]/guest-table:block">
         {guest.status === "running" ? humanUptime(guest.uptime) : "\u2014"}
       </span>
-      {alerts.length > 0 && (
-        <span role="cell" className="shrink-0">
-          <BreachReasonChips alerts={alerts} thresholds={effectiveThresholds} />
-        </span>
-      )}
       {onRestartGuest && (
-        <span role="cell" className="w-20 shrink-0 text-right">
+        <span role="cell" className="w-14 @[30rem]/guest-table:w-20 shrink-0 text-right">
           {(guest.status === "running" || restarting) && (
             <button
               type="button"
               onClick={() => onRestartGuest({ node: nodeName, vmid: guest.vmid, type: guest.type, name: guest.name })}
-              className="px-2 py-1 text-xs font-medium text-warning hover:text-warning/80 hover:bg-warning/10 rounded-[var(--radius-button)] transition-colors"
+              className="whitespace-normal px-0 py-1 text-[10px] font-medium text-warning hover:text-warning/80 hover:bg-warning/10 rounded-[var(--radius-button)] transition-colors @[30rem]/guest-table:px-2 @[30rem]/guest-table:text-xs"
               aria-label={`Restart ${guest.type === "vm" ? "VM" : "LXC container"} ${guest.name} (${guest.vmid})`}
               disabled={restarting || blocked}
             >
@@ -359,7 +357,7 @@ function GuestRow({
 function BreachReasonChips({ alerts, thresholds }: { alerts: PveResourceAlert[]; thresholds: PveThresholds }) {
   if (alerts.length === 0) return null;
   return (
-    <div className="flex items-center gap-1" aria-label="Breach reasons">
+    <div className="flex flex-wrap items-center gap-1" aria-label="Breach reasons">
       {alerts.map((alert) => {
         const { color } = thresholdColorFor(alert.pct, thresholds, alert.metric);
         const classes =
@@ -385,20 +383,18 @@ function StorageRow({ pool, thresholds }: { pool: PveStoragePool; thresholds?: P
   const alertClass = alerts.length > 0 ? rowClassForStorage(pool, effectiveThresholds) : "";
   return (
     <div role="row" className={`flex items-center gap-3 px-4 py-2 hover:bg-surface-container/50 rounded-[var(--radius-button)] transition-colors ${alertClass}`}>
-      <span role="cell" className="flex-1 text-sm font-medium text-on-surface truncate">{pool.storage}</span>
+      <div role="cell" className="flex-1 min-w-0 text-sm font-medium text-on-surface">
+        <span className="block truncate">{pool.storage}</span>
+        {alerts.length > 0 && <BreachReasonChips alerts={alerts} thresholds={effectiveThresholds} />}
+      </div>
       <span role="cell" className="text-xs text-on-surface-variant w-16 shrink-0">{pool.type}</span>
-      <div role="cell" className="w-48 shrink-0">
+      <div role="cell" className="w-56 shrink-0">
         <div className="flex items-center gap-1.5">
-          <ProgressBar value={pool.used} max={pool.total} thresholds={thresholds} metric="storage" baseColor="bg-success" />
-          <span className="text-xs text-on-surface-variant w-24 text-right">{humanBytes(pool.used)}/{humanBytes(pool.total)}</span>
+          <div className="min-w-0 flex-1"><ProgressBar value={pool.used} max={pool.total} thresholds={thresholds} metric="storage" baseColor="bg-success" /></div>
+          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant">{humanBytes(pool.used)}/{humanBytes(pool.total)}</span>
         </div>
       </div>
-      <span role="cell" className="text-xs text-on-surface-variant/60 w-16 text-right shrink-0">{humanBytes(pool.avail)} free</span>
-      {alerts.length > 0 && (
-        <span role="cell" className="shrink-0">
-          <BreachReasonChips alerts={alerts} thresholds={effectiveThresholds} />
-        </span>
-      )}
+      <span role="cell" className="text-xs text-on-surface-variant/60 w-28 text-right shrink-0">{humanBytes(pool.avail)} free</span>
     </div>
   );
 }
@@ -431,17 +427,17 @@ function GuestTable({
   isRestartBlocked?: (guest: PveGuest) => boolean;
 }) {
   return (
-    <div role="table" aria-label={scope}>
-      <div role="row" className="flex items-center gap-3 px-4 py-1.5 text-[10px] text-on-surface-variant uppercase tracking-wide">
+    <div role="table" aria-label={scope} className="@container/guest-table">
+      <div role="row" className="flex items-center gap-0 px-1 py-1.5 @[30rem]/guest-table:gap-3 @[30rem]/guest-table:px-4 text-[10px] text-on-surface-variant uppercase tracking-wide">
         {onToggleLxcPin && guests.some((guest) => guest.type === "lxc") && <span role="columnheader" className="w-8 shrink-0">Pin</span>}
-        <SortHeader label="ID" scope={scope} sortKey="vmid" sort={sort} onSort={onSort} className="w-12 shrink-0" />
-        <SortHeader label="Name" scope={scope} sortKey="name" sort={sort} onSort={onSort} className="flex-1" />
-        <SortHeader label="Status" scope={scope} sortKey="status" sort={sort} onSort={onSort} className="w-16 shrink-0" />
-        <SortHeader label="CPU" scope={scope} sortKey="cpu" sort={sort} onSort={onSort} className="w-24 shrink-0 hidden sm:flex" />
-        <SortHeader label="Memory" scope={scope} sortKey="memory" sort={sort} onSort={onSort} className="w-32 shrink-0 hidden md:flex" />
-        <SortHeader label="Disk" scope={scope} sortKey="disk" sort={sort} onSort={onSort} className="w-32 shrink-0 hidden lg:flex" />
-        <SortHeader label="Uptime" scope={scope} sortKey="uptime" sort={sort} onSort={onSort} className="w-14 shrink-0 hidden xl:flex" />
-        {onRestartGuest && <span role="columnheader" className="w-20 shrink-0 text-right">Action</span>}
+        <SortHeader label="ID" scope={scope} sortKey="vmid" sort={sort} onSort={onSort} className="w-8 @[30rem]/guest-table:w-12 shrink-0" />
+        <SortHeader label="Name" scope={scope} sortKey="name" sort={sort} onSort={onSort} className="flex-1 min-w-0" />
+        <SortHeader label="Status" scope={scope} sortKey="status" sort={sort} onSort={onSort} className="w-14 @[30rem]/guest-table:w-16 shrink-0" />
+        <SortHeader label="CPU" scope={scope} sortKey="cpu" sort={sort} onSort={onSort} className="hidden w-32 shrink-0 @[26rem]/guest-table:flex" />
+        <SortHeader label="Memory" scope={scope} sortKey="memory" sort={sort} onSort={onSort} className="hidden w-56 shrink-0 @[48rem]/guest-table:flex" />
+        <SortHeader label="Disk" scope={scope} sortKey="disk" sort={sort} onSort={onSort} className="hidden w-56 shrink-0 @[60rem]/guest-table:flex" />
+        <SortHeader label="Uptime" scope={scope} sortKey="uptime" sort={sort} onSort={onSort} className="hidden w-20 shrink-0 @[70rem]/guest-table:flex" />
+        {onRestartGuest && <span role="columnheader" className="w-14 @[30rem]/guest-table:w-20 shrink-0 text-right">Action</span>}
       </div>
       {guests.length === 0 ? (
         <p className="text-on-surface-variant text-sm py-4 text-center">{emptyText}</p>
@@ -716,7 +712,7 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
 
               {/* Panels — all mounted so aria-controls stays valid; inactive ones hidden */}
               {availableTabs.includes("lxc") && (
-                <div id={tabpanelId("lxc")} role="tabpanel" aria-labelledby={tabId("lxc")} hidden={activeTab !== "lxc"} className="px-3 pb-3">
+                <div id={tabpanelId("lxc")} role="tabpanel" aria-labelledby={tabId("lxc")} hidden={activeTab !== "lxc"} className="px-0 pb-3 sm:px-3">
                   <GuestTable
                     guests={sortedContainers}
                     scope={scopeFor("lxc")}
@@ -734,7 +730,7 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                 </div>
               )}
               {availableTabs.includes("vms") && (
-                <div id={tabpanelId("vms")} role="tabpanel" aria-labelledby={tabId("vms")} hidden={activeTab !== "vms"} className="px-3 pb-3">
+                <div id={tabpanelId("vms")} role="tabpanel" aria-labelledby={tabId("vms")} hidden={activeTab !== "vms"} className="px-0 pb-3 sm:px-3">
                   <GuestTable
                     guests={sortedVms}
                     scope={scopeFor("vms")}
@@ -753,12 +749,12 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                 <div id={tabpanelId("storage")} role="tabpanel" aria-labelledby={tabId("storage")} hidden={activeTab !== "storage"} className="px-3 pb-3">
                   <div role="table" aria-label={scopeFor("storage")}>
                     <div className="overflow-x-auto">
-                      <div className="min-w-[36rem] px-4 py-1.5">
-                        <div role="row" className="flex items-center gap-3 py-1.5 text-[10px] text-on-surface-variant uppercase tracking-wide">
-                          <SortHeader label="Name" scope={scopeFor("storage")} sortKey="storage" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="flex-1" />
+                      <div className="min-w-[40rem]">
+                        <div role="row" className="flex items-center gap-3 px-4 py-1.5 text-[10px] text-on-surface-variant uppercase tracking-wide">
+                          <SortHeader label="Name" scope={scopeFor("storage")} sortKey="storage" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="flex-1 min-w-0" />
                           <SortHeader label="Type" scope={scopeFor("storage")} sortKey="type" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="w-16 shrink-0" />
-                          <SortHeader label="Usage" scope={scopeFor("storage")} sortKey="usage" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="w-48 shrink-0" />
-                          <SortHeader label="Free" scope={scopeFor("storage")} sortKey="avail" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="w-16 shrink-0" align="right" />
+                          <SortHeader label="Usage" scope={scopeFor("storage")} sortKey="usage" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="w-56 shrink-0" />
+                          <SortHeader label="Free" scope={scopeFor("storage")} sortKey="avail" sort={storageSort} onSort={(key) => setStorageSort((current) => nextSort(current, key))} className="w-28 shrink-0" align="right" />
                         </div>
                         {sortedStorage.length === 0 ? (
                           <p className="text-on-surface-variant text-sm py-4 text-center">{breachOnly ? "No storage pools are breaching thresholds" : queryActive ? "No storage pools match the search" : "No storage pools on this node"}</p>

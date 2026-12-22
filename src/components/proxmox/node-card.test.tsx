@@ -507,6 +507,33 @@ describe("NodeCard sortable tables", () => {
 });
 
 describe("NodeCard threshold highlighting", () => {
+  test("keeps guest and storage alerts inside the Name cell without adding table cells", async () => {
+    const alertingGuest = { ...guests[1], cpu: 0.99, mem: 9, maxmem: 10, disk: 99, maxdisk: 100 };
+    const alertingPool = { ...storage[0], used: 99, total: 100 };
+    const alertingNode: PveNodeDetail = {
+      ...node,
+      containers: [alertingGuest],
+      vms: [{ ...alertingGuest, type: "vm" }],
+      storage: [alertingPool],
+    };
+    render(<NodeCard node={alertingNode} endpointName="Main Cluster" onToggleLxcPin={() => {}} onRestartGuest={() => {}} />);
+
+    const guestTable = screen.getByRole("table", { name: "Main Cluster pve-1 LXC containers" });
+    const guestRow = within(guestTable).getByRole("row", { name: /alpha/ });
+    const guestName = within(guestRow).getByRole("cell", { name: /alpha/ });
+    expect(within(guestName).getByText(/cpu 99%/i)).toBeTruthy();
+    expect(within(guestName).getByText(/memory 90%/i)).toBeTruthy();
+    expect(within(guestName).getByText(/storage 99%/i)).toBeTruthy();
+    expect(within(guestRow).getAllByRole("cell")).toHaveLength(9);
+
+    await userEvent.setup().click(screen.getByRole("tab", { name: /^Storage/ }));
+    const storageTable = screen.getByRole("table", { name: "Main Cluster pve-1 storage" });
+    const storageRow = within(storageTable).getByRole("row", { name: /zfs-data/ });
+    const storageName = within(storageRow).getByRole("cell", { name: /zfs-data/ });
+    expect(within(storageName).getByText(/storage 99%/i)).toBeTruthy();
+    expect(within(storageRow).getAllByRole("cell")).toHaveLength(4);
+  });
+
   test("keeps a node CPU bar at the configured threshold non-alerting", () => {
     const utilizedNode: PveNodeDetail = {
       ...node,
