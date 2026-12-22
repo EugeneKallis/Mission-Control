@@ -48,6 +48,12 @@ test("starts on Dashboard with organized macro and page cards", async () => {
   expect(within(dashboard).getByText("Utilities")).toBeInTheDocument();
   expect(within(dashboard).getAllByRole("link", { name: /History/ })).toHaveLength(1);
   expect(within(dashboard).getAllByRole("link", { name: /Navigation/ })).toHaveLength(1);
+  for (const label of ["Pi Agent", "Pi Settings", "Scheduled Tasks"]) {
+    const shortcut = within(dashboard).getByRole("link", { name: new RegExp(label) });
+    expect(shortcut.parentElement?.className).toContain("grid-cols-1");
+    expect(shortcut.querySelector("span.min-w-0.flex-1")?.className).not.toContain("truncate");
+  }
+  expect(screen.getByRole("tab", { name: "Dashboard" }).className).toContain("bg-primary/15");
 });
 test("uses navbar icon and color customizations on page cards", async () => {
   render(<Home />);
@@ -121,7 +127,7 @@ test("shows pinned macros first in sidebar order without duplicate cards and run
   expect(within(dashboard).getAllByRole("button")).toHaveLength(3);
   expect(within(pinned).queryByText("Unpinned utility")).toBeNull();
   expect(within(dashboard).queryByText("Maintenance")).toBeNull();
-  expect(within(dashboard).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Pinned", "Macros", "Pages"]);
+  expect(within(dashboard).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Pinned shortcuts", "Macros", "Pages"]);
   fireEvent.click(within(pinned).getByRole("button", { name: /Cleanup/ }));
   expect(fetchMock.mock.calls.filter(([input, init]) => input === "/api/run/42" && init?.method === "POST")).toHaveLength(1);
   expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");

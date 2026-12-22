@@ -50,8 +50,8 @@
   --color-on-surface-variant: #A3B2C6;
   --color-outline-variant: #475569;
 
-  --color-border: rgba(71, 85, 105, 0.3);
-  --color-border-strong: rgba(71, 85, 105, 0.4);
+  --color-border: rgba(71, 85, 105, 0.42);
+  --color-border-strong: rgba(71, 85, 105, 0.58);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -91,8 +91,8 @@ html[data-theme="midnight-cyan"] {
   --color-outline-variant: #475569;
 
   /* ── Derived theme tokens ────────────────────────────────────────── */
-  --color-border: rgba(71, 85, 105, 0.3);
-  --color-border-strong: rgba(71, 85, 105, 0.4);
+  --color-border: rgba(71, 85, 105, 0.42);
+  --color-border-strong: rgba(71, 85, 105, 0.58);
   --glass-bg: rgba(30, 41, 59, 0.88);
   --glass-border: rgba(71, 85, 105, 0.4);
 
@@ -155,8 +155,8 @@ html[data-theme="graphite-violet"] {
   --color-on-surface-variant: #B0AEC6;
   --color-outline-variant: #3D3D52;
 
-  --color-border: rgba(61, 61, 82, 0.35);
-  --color-border-strong: rgba(61, 61, 82, 0.5);
+  --color-border: rgba(61, 61, 82, 0.46);
+  --color-border-strong: rgba(61, 61, 82, 0.62);
   --glass-bg: rgba(30, 30, 46, 0.90);
   --glass-border: rgba(61, 61, 82, 0.5);
 
@@ -215,8 +215,8 @@ html[data-theme="deep-ocean"] {
   --color-on-surface-variant: #94A3B8;
   --color-outline-variant: #2A4D6A;
 
-  --color-border: rgba(42, 77, 106, 0.35);
-  --color-border-strong: rgba(42, 77, 106, 0.5);
+  --color-border: rgba(42, 77, 106, 0.46);
+  --color-border-strong: rgba(42, 77, 106, 0.62);
   --glass-bg: rgba(16, 42, 64, 0.90);
   --glass-border: rgba(42, 77, 106, 0.5);
 
@@ -275,8 +275,8 @@ html[data-theme="ember-copper"] {
   --color-on-surface-variant: #B8ADA0;
   --color-outline-variant: #4D3D32;
 
-  --color-border: rgba(77, 61, 50, 0.35);
-  --color-border-strong: rgba(77, 61, 50, 0.5);
+  --color-border: rgba(77, 61, 50, 0.46);
+  --color-border-strong: rgba(77, 61, 50, 0.62);
   --glass-bg: rgba(42, 31, 24, 0.90);
   --glass-border: rgba(77, 61, 50, 0.5);
 
@@ -332,8 +332,8 @@ html[data-theme="forest-emerald"] {
   --color-on-surface-variant: #9FB3A6;
   --color-outline-variant: #2F4739;
 
-  --color-border: rgba(47, 71, 57, 0.35);
-  --color-border-strong: rgba(47, 71, 57, 0.5);
+  --color-border: rgba(47, 71, 57, 0.46);
+  --color-border-strong: rgba(47, 71, 57, 0.62);
   --glass-bg: rgba(22, 35, 28, 0.90);
   --glass-border: rgba(47, 71, 57, 0.5);
 
@@ -389,8 +389,8 @@ html[data-theme="rose-noir"] {
   --color-on-surface-variant: #C2A6B2;
   --color-outline-variant: #45303B;
 
-  --color-border: rgba(69, 48, 59, 0.35);
-  --color-border-strong: rgba(69, 48, 59, 0.5);
+  --color-border: rgba(69, 48, 59, 0.46);
+  --color-border-strong: rgba(69, 48, 59, 0.62);
   --glass-bg: rgba(31, 22, 25, 0.90);
   --glass-border: rgba(69, 48, 59, 0.5);
 
@@ -446,8 +446,8 @@ html[data-theme="crimson-night"] {
   --color-on-surface-variant: #C2A8AA;
   --color-outline-variant: #4C2E33;
 
-  --color-border: rgba(76, 46, 51, 0.35);
-  --color-border-strong: rgba(76, 46, 51, 0.5);
+  --color-border: rgba(76, 46, 51, 0.46);
+  --color-border-strong: rgba(76, 46, 51, 0.62);
   --glass-bg: rgba(34, 19, 22, 0.90);
   --glass-border: rgba(76, 46, 51, 0.5);
 
@@ -503,8 +503,8 @@ html[data-theme="solar-gold"] {
   --color-on-surface-variant: #C0B597;
   --color-outline-variant: #4C3F1F;
 
-  --color-border: rgba(76, 63, 31, 0.35);
-  --color-border-strong: rgba(76, 63, 31, 0.5);
+  --color-border: rgba(76, 63, 31, 0.46);
+  --color-border-strong: rgba(76, 63, 31, 0.62);
   --glass-bg: rgba(36, 28, 13, 0.90);
   --glass-border: rgba(76, 63, 31, 0.5);
 
@@ -540,8 +540,8 @@ html:not([data-theme]) {
   color-scheme: dark;
 
   /* Explicit Midnight Cyan defaults for every derived token */
-  --color-border: rgba(71, 85, 105, 0.3);
-  --color-border-strong: rgba(71, 85, 105, 0.4);
+  --color-border: rgba(71, 85, 105, 0.42);
+  --color-border-strong: rgba(71, 85, 105, 0.58);
   --glass-bg: rgba(30, 41, 59, 0.88);
   --glass-border: rgba(71, 85, 105, 0.4);
   --terminal-bg: #0B1121;
@@ -576,8 +576,10 @@ html[data-theme] {
 @layer base {
   *:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-primary), 0 0 0 6px color-mix(in srgb, var(--color-primary) 24%, transparent);
   }
+
+  ::selection { background: color-mix(in srgb, var(--color-primary) 30%, transparent); }
 
   body {
     font-family: var(--font-sans);

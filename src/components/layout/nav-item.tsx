@@ -54,8 +54,8 @@ export function NavItem({ label, icon, href, color = "primary", badge, badgeTitl
       aria-label={label}
       aria-current={isActive ? "page" : undefined}
       className={`
-        flex items-center gap-3 px-5 py-2 text-sm font-medium transition-colors mx-2 rounded-[var(--radius-button)]
-        ${isActive ? "bg-surface-container text-on-surface shadow-sm" : "text-on-surface-variant hover:bg-surface-container/60 hover:text-on-surface"}
+        flex min-h-11 items-center gap-3 px-4 py-2 text-sm font-medium transition-colors mx-2 rounded-[var(--radius-button)] border-l-2
+        ${isActive ? "border-primary bg-primary/10 text-on-surface shadow-sm" : "border-transparent text-on-surface-variant hover:bg-surface-container/60 hover:text-on-surface"}
         ${accentColors[color] ?? accentColors.primary}
       `}
     >

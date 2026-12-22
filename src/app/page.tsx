@@ -16,7 +16,7 @@ const tabIds: Record<ActiveView, string> = { dashboard: "home-tab-dashboard", te
 const panelIds: Record<ActiveView, string> = { dashboard: "home-panel-dashboard", terminal: "home-panel-terminal" };
 
 function cardClass() {
-  return "group flex min-h-11 min-w-0 items-center gap-3 rounded-[var(--radius-card)] border border-outline-variant/40 bg-surface-container/40 p-3 text-left transition-colors hover:border-primary/50 hover:bg-surface-container active:bg-surface-container-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary";
+  return "group flex min-h-11 min-w-0 items-center gap-3 rounded-[var(--radius-card)] border border-outline-variant/50 bg-surface/70 px-3 py-2.5 text-left transition-colors duration-200 hover:border-primary/60 hover:bg-surface-container/70 active:bg-surface-container focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary";
 }
 
 function MacroCard({ macro, onRun }: { macro: Macro; onRun: (id: number) => void }) {
@@ -43,7 +43,7 @@ function PageCard({ entry, customization }: { entry: (typeof NAV_ENTRIES)[number
       <span className={`flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-button)] bg-current/10 ${colorClass}`}>
         <span className="material-symbols-outlined text-lg">{icon}</span>
       </span>
-      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-on-surface">{entry.label}</span>
+      <span className="min-w-0 flex-1 text-sm font-semibold leading-snug text-on-surface">{entry.label}</span>
       <span className={`material-symbols-outlined shrink-0 text-lg opacity-70 ${colorClass}`}>arrow_forward</span>
     </Link>
   );
@@ -154,25 +154,25 @@ export default function Home() {
   return (
     <AppShell noScroll>
       <div className="flex min-h-0 flex-1 flex-col">
-        <header className="shrink-0 border-b border-outline-variant/30 px-4 py-4 sm:flex sm:items-center sm:justify-between sm:px-6">
+        <header className="shrink-0 border-b border-outline-variant/50 bg-surface-low/40 px-4 py-4 sm:flex sm:items-center sm:justify-between sm:px-6">
           <div><h1 className="font-display text-xl font-semibold text-on-surface">Dashboard</h1><p className="mt-1 text-xs text-on-surface-variant">Quick access to macros and Mission Control pages.</p></div>
-          <div role="tablist" aria-label="Home views" className="mt-4 grid w-full grid-cols-2 rounded-[var(--radius-button)] bg-surface-container p-1 sm:mt-0 sm:w-auto sm:min-w-56">
+          <div role="tablist" aria-label="Home views" className="mt-3 grid w-full grid-cols-2 rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container/60 p-1 sm:mt-0 sm:w-auto sm:min-w-56">
             {(["dashboard", "terminal"] as ActiveView[]).map((view) => (
-              <button key={view} ref={(node) => { tabRefs.current[view] = node; }} id={tabIds[view]} type="button" role="tab" aria-selected={activeView === view} aria-controls={panelIds[view]} tabIndex={activeView === view ? 0 : -1} onClick={() => selectView(view)} onKeyDown={(event) => moveTab(event, view)} className={`min-h-11 rounded-[var(--radius-button)] px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${activeView === view ? "bg-primary text-on-primary" : "text-on-surface-variant hover:text-on-surface"}`}>{view === "dashboard" ? "Dashboard" : "Terminal"}</button>
+              <button key={view} ref={(node) => { tabRefs.current[view] = node; }} id={tabIds[view]} type="button" role="tab" aria-selected={activeView === view} aria-controls={panelIds[view]} tabIndex={activeView === view ? 0 : -1} onClick={() => selectView(view)} onKeyDown={(event) => moveTab(event, view)} className={`min-h-11 rounded-[var(--radius-button)] px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${activeView === view ? "bg-primary/15 text-primary ring-1 ring-inset ring-primary/40" : "text-on-surface-variant hover:bg-surface/60 hover:text-on-surface"}`}>{view === "dashboard" ? "Dashboard" : "Terminal"}</button>
             ))}
           </div>
         </header>
 
-        <section id={panelIds.dashboard} role="tabpanel" aria-labelledby={tabIds.dashboard} hidden={activeView !== "dashboard"} className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="mx-auto max-w-7xl space-y-8">
+        <section id={panelIds.dashboard} role="tabpanel" aria-labelledby={tabIds.dashboard} hidden={activeView !== "dashboard"} className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7">
+          <div className="mx-auto max-w-7xl space-y-9">
             {!macroLoading && !macroError && pinnedMacros.length > 0 && (
               <section aria-label="Pinned macros">
-                <h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Pinned</h2>
+                <h2 className="mb-3 border-b border-primary/25 pb-2 font-display text-base font-semibold text-primary">Pinned shortcuts</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{pinnedMacros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div>
               </section>
             )}
-            <section><h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Macros</h2>{macroLoading ? <div className="text-xs text-on-surface-variant">Loading macros…</div> : macroError ? <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div> : !hasMacros ? <EmptyState icon="terminal" message="No macros configured." /> : <div className="space-y-5">{unpinnedGroups.map((group) => <div key={group.group?.id ?? "ungrouped"}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.group?.name ?? "Ungrouped"}</h3><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.macros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div></div>)}</div>}</section>
-            <section><h2 className="mb-3 font-display text-sm font-semibold uppercase tracking-widest text-on-surface-variant">Pages</h2><div className="space-y-6">{groupedPages.map((group) => <div key={group.id}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.name}</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{group.entries.map((entry) => pageCard(entry, layout.customizations))}</div></div>)}{hiddenPages.length > 0 && <div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">More pages</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{hiddenPages.map((entry) => pageCard(entry, layout.customizations))}</div></div>}<div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">Manage</h3><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{fixedPages.map((entry) => pageCard(entry, layout.customizations))}</div></div></div></section>
+            <section><h2 className="mb-3 border-b border-outline-variant/50 pb-2 font-display text-base font-semibold text-on-surface">Macros</h2>{macroLoading ? <div className="text-xs text-on-surface-variant">Loading macros…</div> : macroError ? <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div> : !hasMacros ? <EmptyState icon="terminal" message="No macros configured." /> : <div className="space-y-5">{unpinnedGroups.map((group) => <div key={group.group?.id ?? "ungrouped"}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.group?.name ?? "Ungrouped"}</h3><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.macros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div></div>)}</div>}</section>
+            <section><h2 className="mb-3 border-b border-outline-variant/50 pb-2 font-display text-base font-semibold text-on-surface">Pages</h2><div className="space-y-6">{groupedPages.map((group) => <div key={group.id}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.name}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{group.entries.map((entry) => pageCard(entry, layout.customizations))}</div></div>)}{hiddenPages.length > 0 && <div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">More pages</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{hiddenPages.map((entry) => pageCard(entry, layout.customizations))}</div></div>}<div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">Manage</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{fixedPages.map((entry) => pageCard(entry, layout.customizations))}</div></div></div></section>
           </div>
         </section>
 

@@ -314,7 +314,7 @@ function GuestRow({
       <span role="cell" className="w-14 @[30rem]/guest-table:w-16 shrink-0"><StatusPill status={guest.status} /></span>
       <div role="cell" className="hidden w-32 shrink-0 @[26rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs text-on-surface-variant w-8 text-right">{(guest.cpu * 100).toFixed(0)}%</span>
+          <span className="text-xs text-on-surface-variant tabular-nums w-8 text-right">{(guest.cpu * 100).toFixed(0)}%</span>
           <div className="min-w-0 flex-1">
             <ProgressBar value={guest.cpu * guest.cpus * 100} max={guest.cpus * 100} thresholds={thresholds} metric="cpu" baseColor="bg-primary" />
           </div>
@@ -323,13 +323,13 @@ function GuestRow({
       <div role="cell" className="hidden w-56 shrink-0 @[48rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 flex-1"><ProgressBar value={guest.mem} max={guest.maxmem} thresholds={thresholds} metric="memory" baseColor="bg-secondary" /></div>
-          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant">{humanBytes(guest.mem)}/{humanBytes(guest.maxmem)}</span>
+          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant tabular-nums">{humanBytes(guest.mem)}/{humanBytes(guest.maxmem)}</span>
         </div>
       </div>
       <div role="cell" className="hidden w-56 shrink-0 @[60rem]/guest-table:block">
         <div className="flex items-center gap-1.5">
           <div className="min-w-0 flex-1"><ProgressBar value={guest.disk} max={guest.maxdisk} thresholds={thresholds} metric="storage" baseColor="bg-success" /></div>
-          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant">{humanBytes(guest.disk)}/{humanBytes(guest.maxdisk)}</span>
+          <span className="shrink-0 whitespace-nowrap text-xs text-on-surface-variant tabular-nums">{humanBytes(guest.disk)}/{humanBytes(guest.maxdisk)}</span>
         </div>
       </div>
       <span role="cell" className="hidden w-20 shrink-0 text-right text-xs text-on-surface-variant/60 @[70rem]/guest-table:block">

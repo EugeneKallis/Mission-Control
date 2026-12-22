@@ -331,7 +331,7 @@ export function ProxmoxPage() {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 md:px-6 py-4 border-b border-outline-variant/30 shrink-0">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 md:px-6 py-5 border-b border-outline-variant/50 bg-surface-low/40 shrink-0">
         <div>
           <h1 className="text-xl font-bold font-display text-on-surface">Proxmox VE</h1>
           <p className="text-xs text-on-surface-variant mt-0.5">
@@ -449,9 +449,9 @@ export function ProxmoxPage() {
       )}
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+      <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 space-y-5">
         {pinnedLxc.length > 0 && (
-          <section aria-labelledby="pinned-lxc-heading" className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container/40 p-3">
+          <section aria-labelledby="pinned-lxc-heading" className="rounded-[var(--radius-card)] border border-outline-variant/50 bg-surface/60 p-3 sm:p-4">
             <h2 id="pinned-lxc-heading" className="mb-2 text-sm font-semibold text-on-surface">Pinned LXC</h2>
             <ul className="space-y-1">
               {pinnedLxc.map(({ ep, node, guest, endpointName }) => (

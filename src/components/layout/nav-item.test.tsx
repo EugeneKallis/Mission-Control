@@ -48,7 +48,7 @@ describe("NavItem", () => {
     mockUsePathname.mockReturnValue("/pulse");
     const { container } = render(<NavItem label="Pulse" icon="monitor_heart" href="/pulse" />);
     const link = container.querySelector("a");
-    expect(link?.className).toContain("bg-surface-container");
+    expect(link?.className).toContain("border-primary bg-primary/10");
     expect(link?.className).toContain("text-on-surface");
     expect(link?.getAttribute("aria-current")).toBe("page");
   });
