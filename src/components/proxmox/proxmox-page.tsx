@@ -455,13 +455,18 @@ export function ProxmoxPage() {
             <h2 id="pinned-lxc-heading" className="mb-2 text-sm font-semibold text-on-surface">Pinned LXC</h2>
             <ul className="space-y-1">
               {pinnedLxc.map(({ ep, node, guest, endpointName }) => (
-                <li key={`${ep.id}:${guest.vmid}`} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-container px-3 py-2 text-xs">
-                  <button type="button" onClick={() => toggleLxcPin(ep.id, guest.vmid)} aria-label={`Unpin LXC container ${guest.name} (${guest.vmid})`} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-button)] text-primary transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                <li key={`${ep.id}:${guest.vmid}`} className="flex min-w-0 items-center gap-1 rounded-lg bg-surface-container px-2 py-1 text-xs">
+                  <button type="button" onClick={() => toggleLxcPin(ep.id, guest.vmid)} aria-label={`Unpin LXC container ${guest.name} (${guest.vmid})`} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--radius-button)] text-primary transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
                     <span className="material-symbols-outlined text-lg" aria-hidden="true">push_pin</span>
                   </button>
-                  <span className="font-semibold text-on-surface">{guest.name} ({guest.vmid})</span>
-                  <span className="text-on-surface-variant">{endpointName} / {node.node} / {guest.status}</span>
-                  {(guest.status === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running") && <button type="button" disabled={restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "unknown"} onClick={() => handleRestartGuest(ep.id, endpointName, { node: node.node, vmid: guest.vmid, type: "lxc", name: guest.name })} aria-label={`Restart LXC container ${guest.name} (${guest.vmid})`} className="ml-auto rounded px-2 py-1 text-primary hover:bg-primary/10">{restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" ? <><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent align-[-2px] mr-1" aria-hidden="true" />Restarting…</> : "Restart"}</button>}
+                  <div className="min-w-0 flex-1 px-1">
+                    <div className="truncate font-semibold text-on-surface" title={guest.name}>{guest.name}</div>
+                    <div className="flex min-w-0 items-center gap-2 text-[11px] text-on-surface-variant">
+                      <span className="shrink-0">VMID {guest.vmid}</span>
+                      <span className="truncate">{guest.status || "Unknown"}</span>
+                    </div>
+                  </div>
+                  {(guest.status === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running") && <button type="button" disabled={restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" || restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "unknown"} onClick={() => handleRestartGuest(ep.id, endpointName, { node: node.node, vmid: guest.vmid, type: "lxc", name: guest.name })} aria-label={`Restart LXC container ${guest.name} (${guest.vmid})`} className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded px-2 text-primary hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:cursor-wait">{restartStates[`${ep.id}:lxc:${guest.vmid}`]?.state === "running" ? <><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-r-transparent" aria-hidden="true" /><span className="sr-only">Restarting</span></> : "Restart"}</button>}
                 </li>
               ))}
             </ul>

@@ -399,12 +399,15 @@ test("pins only LXC rows, restores pins after remount, and restarts the exact gu
   fireEvent.click(screen.getByRole("tab", { name: /LXC/ }));
   fireEvent.click(screen.getByRole("button", { name: "Pin LXC container nginx-ct (200)" }));
   await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned LXC" })).toBeTruthy());
-  expect(screen.getByText(/Main Cluster.*pve-1.*running/)).toBeTruthy();
   first.unmount();
 
   render(<ProxmoxPage />);
   await waitFor(() => expect(screen.getByRole("heading", { name: "Pinned LXC" })).toBeTruthy());
   const pinnedSection = screen.getByRole("region", { name: "Pinned LXC" });
+  expect(within(pinnedSection).getByText("nginx-ct", { exact: true })).toBeTruthy();
+  expect(within(pinnedSection).getByText("VMID 200")).toBeTruthy();
+  expect(within(pinnedSection).getByText("running")).toBeTruthy();
+  expect(within(pinnedSection).queryByText(/Main Cluster|pve-1/)).toBeNull();
   const unpinControl = within(pinnedSection).getByRole("button", { name: "Unpin LXC container nginx-ct (200)" });
   expect(unpinControl.textContent).toBe("push_pin");
   expect(unpinControl.querySelector('[aria-hidden="true"]')).toBeTruthy();
