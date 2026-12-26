@@ -31,51 +31,35 @@ test("pinned HTTPS lookup returns Bun's required all-address array", async () =>
 });
 
 describe("scraper image health cleanup", () => {
-  test("requires two all-preview broken passes 20 hours apart and deletes only the still-visible unchanged row", async () => {
+  test("deletes immediately when a saved preview is definitively broken", async () => {
     const row = await seed("https://img3.pixhost.cc/a.jpg,https://img3.pixhost.cc/b.jpg");
     const { runImageHealthCleanup } = await worker();
-    const probe = async () => "broken" as const;
-    const first = await runImageHealthCleanup({ now: 1_000_000, observationNow: () => 1_000_000, probe, deadlineMs: 2_000 });
-    expect(first.deleted).toBe(0);
-    const tooSoon = await runImageHealthCleanup({ now: 1_000_000 + 19 * 60 * 60 * 1000, observationNow: () => 1_000_000 + 19 * 60 * 60 * 1000, probe, deadlineMs: 2_000 });
-    expect(tooSoon.deleted).toBe(0);
-    const last = await runImageHealthCleanup({ now: 1_000_000 + 20 * 60 * 60 * 1000, observationNow: () => 1_000_000 + 20 * 60 * 60 * 1000, probe, deadlineMs: 2_000 });
-    expect(last.deleted).toBe(1);
+    const result = await runImageHealthCleanup({ now: 1_000_000, probe: async (_source: ScraperImageSource, url: string): Promise<ProbeResult> => url.endsWith("a.jpg") ? "broken" : "healthy", deadlineMs: 2_000 });
+    expect(result.deleted).toBe(1);
+    expect(result.partial).toBe(1);
     expect(await testDB.db.scrapeResult.findUnique({ where: { id: row.id } })).toBeNull();
   });
 
-  test("keeps partial, inconclusive, recovered, and hidden rows", async () => {
-    const partial = await seed("https://img3.pixhost.cc/p.jpg,https://img3.pixhost.cc/q.jpg", "partial");
-    const uncertain = await seed("https://img3.pixhost.cc/u.jpg", "uncertain");
-    const recovered = await seed("https://img3.pixhost.cc/r.jpg", "recovered");
+  test("keeps healthy, all-unknown, invalid URL, and hidden rows", async () => {
+    const healthy = await seed("https://img3.pixhost.cc/healthy.jpg", "healthy");
+    const uncertain = await seed("https://img3.pixhost.cc/unknown.jpg", "uncertain");
+    const invalid = await seed("not a URL", "invalid");
     const hidden = await seed("https://img3.pixhost.cc/h.jpg", "hidden");
-    const missing = await seed("", "missing");
     await testDB.db.scrapeResult.update({ where: { id: hidden.id }, data: { isHidden: true } });
     const { runImageHealthCleanup } = await worker();
-    const at = 2_000_000;
-    await runImageHealthCleanup({ now: at, observationNow: () => at, probe: async (_s: ScraperImageSource, url: string): Promise<ProbeResult> => url.includes("r.jpg") ? "broken" : "broken", deadlineMs: 2_000 });
-    await runImageHealthCleanup({ now: at + 21 * 60 * 60 * 1000, observationNow: () => at + 21 * 60 * 60 * 1000, probe: async (_s: ScraperImageSource, url: string): Promise<ProbeResult> => {
-      if (url.includes("p.jpg")) return "broken";
-      if (url.includes("q.jpg")) return "healthy";
-      if (url.includes("u.jpg")) return "inconclusive";
-      if (url.includes("r.jpg")) return "healthy";
-      return "broken";
-    }, deadlineMs: 2_000 });
-    const remaining = await testDB.db.scrapeResult.findMany({ orderBy: { id: "asc" } });
-    expect(remaining.map((item) => item.id)).toEqual([partial.id, uncertain.id, recovered.id, hidden.id, missing.id]);
-    const setting = await testDB.db.setting.findUnique({ where: { key: "scraper_image_health:v1" } });
-    expect(JSON.parse(setting?.value ?? "{}").flags[`pornrips:${partial.id}`]).toMatchObject({ broken: true, imageUrl: partial.imageUrl });
+    const result = await runImageHealthCleanup({ probe: async (_s: ScraperImageSource, url: string): Promise<ProbeResult> => url.includes("unknown") ? "inconclusive" : "healthy", deadlineMs: 2_000 });
+    expect(result.deleted).toBe(0);
+    expect(await testDB.db.scrapeResult.count()).toBe(4);
   });
 
-  test("persists daily delete limit across separate runs", async () => {
+  test("deletes every definitive hit without the old daily cap", async () => {
     const { runImageHealthCleanup } = await worker();
     const firstDay = 1_800_000_000_000;
     for (let i = 0; i < 101; i++) await seed(`https://img3.pixhost.cc/${i}.jpg`, `row-${i}`);
     const probe = async () => "broken" as const;
-    await runImageHealthCleanup({ now: firstDay, observationNow: () => firstDay, probe, deadlineMs: 5_000 });
-    const result = await runImageHealthCleanup({ now: firstDay + 20 * 60 * 60 * 1000, observationNow: () => firstDay + 20 * 60 * 60 * 1000, probe, deadlineMs: 5_000 });
-    expect(result.deleted).toBe(100);
-    expect(await testDB.db.scrapeResult.count()).toBe(1);
+    const result = await runImageHealthCleanup({ now: firstDay, probe, deadlineMs: 5_000 });
+    expect(result.deleted).toBe(101);
+    expect(await testDB.db.scrapeResult.count()).toBe(0);
   });
 
   test("skips an overlapping invocation", async () => {
@@ -87,16 +71,38 @@ describe("scraper image health cleanup", () => {
     expect(result.scanned).toBe(0);
   });
 
-  test("a saved image change or hidden visibility breaks the confirmation chain", async () => {
+  test("guards against an image URL change while a probe is in flight", async () => {
     const changed = await seed("https://img3.pixhost.cc/original.jpg", "changed");
-    const hidden = await seed("https://img3.pixhost.cc/hidden.jpg", "hidden-after-pass");
     const { runImageHealthCleanup } = await worker();
-    const at = 3_000_000;
-    await runImageHealthCleanup({ now: at, observationNow: () => at, probe: async () => "broken", deadlineMs: 2_000 });
-    await testDB.db.scrapeResult.update({ where: { id: changed.id }, data: { imageUrl: "https://img3.pixhost.cc/replaced.jpg" } });
+    const result = await runImageHealthCleanup({ probe: async () => {
+      await testDB.db.scrapeResult.update({ where: { id: changed.id }, data: { imageUrl: "https://img3.pixhost.cc/replaced.jpg" } });
+      return "broken";
+    }, deadlineMs: 2_000 });
+    expect(result.deleted).toBe(0);
+    expect((await testDB.db.scrapeResult.findUniqueOrThrow({ where: { id: changed.id } })).imageUrl).toContain("replaced");
+  });
+
+  test("consumes fresh exact legacy flags and discards stale or mismatching flags", async () => {
+    const fresh = await seed("https://img3.pixhost.cc/fresh.jpg", "legacy-fresh");
+    const stale = await seed("https://img3.pixhost.cc/stale.jpg", "legacy-stale");
+    const changed = await seed("https://img3.pixhost.cc/changed.jpg", "legacy-changed");
+    const hidden = await seed("https://img3.pixhost.cc/hidden.jpg", "legacy-hidden");
+    await testDB.db.scrapeResult.update({ where: { id: changed.id }, data: { imageUrl: "https://img3.pixhost.cc/current.jpg" } });
     await testDB.db.scrapeResult.update({ where: { id: hidden.id }, data: { isHidden: true } });
-    await runImageHealthCleanup({ now: at + 21 * 60 * 60 * 1000, observationNow: () => at + 21 * 60 * 60 * 1000, probe: async () => "broken", deadlineMs: 2_000 });
-    expect(await testDB.db.scrapeResult.count()).toBe(2);
+    const now = Date.now();
+    await testDB.db.setting.create({ data: { key: "scraper_image_health:v1", value: JSON.stringify({ version: 1, confirmations: {}, dailyDeletes: {}, resume: {}, flags: {
+      [`pornrips:${fresh.id}`]: { checkedAt: now, broken: true, imageUrl: fresh.imageUrl },
+      [`pornrips:${stale.id}`]: { checkedAt: now - 27 * 60 * 60 * 1000, broken: true, imageUrl: stale.imageUrl },
+      [`pornrips:${changed.id}`]: { checkedAt: now, broken: true, imageUrl: changed.imageUrl },
+      [`pornrips:${hidden.id}`]: { checkedAt: now, broken: true, imageUrl: hidden.imageUrl },
+    } }) } });
+    const { runImageHealthCleanup } = await worker();
+    const result = await runImageHealthCleanup({ now, probe: async () => "healthy", deadlineMs: 2_000 });
+    expect(result.deleted).toBe(1);
+    expect(await testDB.db.scrapeResult.findUnique({ where: { id: fresh.id } })).toBeNull();
+    expect(await testDB.db.scrapeResult.findUnique({ where: { id: stale.id } })).not.toBeNull();
+    const state = JSON.parse((await testDB.db.setting.findUniqueOrThrow({ where: { key: "scraper_image_health:v1" } })).value!);
+    expect(Object.keys(state.flags)).toEqual([]);
   });
 
   test("probe cache does not share outcomes across sources", async () => {
@@ -109,18 +115,14 @@ describe("scraper image health cleanup", () => {
     expect(result.uniquePreviews).toBe(2);
   });
 
-  test("cached preview keeps its first completion time and cannot age a confirmation by row time", async () => {
+  test("deduplicates previews within one run without sharing cached results across rows incorrectly", async () => {
     await seed("https://img3.pixhost.cc/a.jpg", "cached-donor");
-    const target = await seed("https://img3.pixhost.cc/a.jpg,https://img3.pixhost.cc/c.jpg", "cached-target");
+    await seed("https://img3.pixhost.cc/a.jpg,https://img3.pixhost.cc/c.jpg", "cached-target");
     const { runImageHealthCleanup } = await worker();
-    const t0 = 10_000;
-    const firstTimes = [t0, t0 + 60 * 60 * 1000];
-    let secondIndex = 0;
-    const probe = async () => "broken" as const;
-    await runImageHealthCleanup({ now: t0, observationNow: () => firstTimes.shift()!, probe, deadlineMs: 2_000 });
-    const secondTimes = [t0 + 20 * 60 * 60 * 1000, t0 + 22 * 60 * 60 * 1000];
-    await runImageHealthCleanup({ now: t0 + 20 * 60 * 60 * 1000, observationNow: () => secondTimes[secondIndex++]!, probe, deadlineMs: 2_000 });
-    expect(await testDB.db.scrapeResult.findUnique({ where: { id: target.id } })).not.toBeNull();
+    const seen: string[] = [];
+    const result = await runImageHealthCleanup({ probe: async (_source: ScraperImageSource, url: string): Promise<ProbeResult> => { seen.push(url); return "healthy"; }, deadlineMs: 2_000 });
+    expect(seen).toEqual(["https://img3.pixhost.cc/a.jpg", "https://img3.pixhost.cc/c.jpg"]);
+    expect(result.uniquePreviews).toBe(2);
   });
 
   test("bounded pass scans from a saved cursor and clears it at the high water mark", async () => {

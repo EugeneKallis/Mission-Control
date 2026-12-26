@@ -3,13 +3,11 @@ import { request as httpsRequest, type RequestOptions } from "node:https";
 import { db } from "@/lib/db";
 import {
   classifyProbeResponse,
+  isBrokenFlagFresh,
   isAllowedPreviewRedirect,
   isAllowedPreviewUrl,
-  isConfirmedBroken,
-  nextBrokenConfirmation,
   selectScraperPreviews,
   shouldRetryProjectjavForbidden,
-  type BrokenConfirmation,
   type ProbeResult,
   type ScraperImageSource,
 } from "@/lib/scraper-image-health";
@@ -18,14 +16,13 @@ const STATE_KEY = "scraper_image_health:v1";
 const PAGE_SIZE = 200;
 const MAX_RUNTIME_MS = 6 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 10_000;
-const MAX_DELETES_PER_SOURCE = 100;
 const GAP_PER_HOST_MS = 500;
 const hostLastRequest = new Map<string, number>();
 const hostCooldownUntil = new Map<string, number>();
 
 interface HealthState {
   version: 1;
-  confirmations: Record<string, BrokenConfirmation>;
+  confirmations: Record<string, unknown>;
   flags: Record<string, { checkedAt: number; broken: boolean; imageUrl?: string }>;
   dailyDeletes: Record<string, number>;
   resume: Partial<Record<ScraperImageSource, number>>;
@@ -138,18 +135,47 @@ export async function probePreview(source: ScraperImageSource, raw: string): Pro
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: ProbeFn; deadlineMs?: number; observationNow?: () => number } = {}) {
+async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: ProbeFn; deadlineMs?: number } = {}) {
   const started = options.now ?? Date.now();
   const deadline = Date.now() + (options.deadlineMs ?? MAX_RUNTIME_MS);
   const probe = options.probe ?? probePreview;
   const summary = { scanned: 0, uniquePreviews: 0, broken: 0, inconclusive: 0, deleted: 0, partial: 0, incomplete: false };
-  const probes = new Map<string, { result: ProbeResult; checkedAt: number }>();
+  const probes = new Map<string, ProbeResult>();
   const deleteCounts: Record<string, number> = { projectjav: 0, pornrips: 0 };
   const highWater = await db.scrapeResult.aggregate({ _max: { id: true } });
   const maxId = highWater._max.id ?? 0;
 
+  // Consume only legacy detections that still identify the exact visible row.
+  const initialSetting = await db.setting.findUnique({ where: { key: STATE_KEY } });
+  const initialState = parseHealthState(initialSetting?.value ?? null);
+  const legacyFlags = Object.entries(initialState.flags);
+  for (let offset = 0; offset < legacyFlags.length; offset += PAGE_SIZE) {
+    const batch = legacyFlags.slice(offset, offset + PAGE_SIZE);
+    await db.$transaction(async (tx) => {
+      const setting = await tx.setting.findUnique({ where: { key: STATE_KEY } });
+      const state = parseHealthState(setting?.value ?? null);
+      for (const [key, flag] of batch) {
+        const match = /^(projectjav|pornrips):(\d+)$/.exec(key);
+        const current = state.flags[key];
+        if (current?.checkedAt !== flag?.checkedAt || current?.imageUrl !== flag?.imageUrl) continue;
+        if (!match || flag.broken !== true || typeof flag.imageUrl !== "string" || !isBrokenFlagFresh(flag.checkedAt, started)) {
+          delete state.flags[key];
+          continue;
+        }
+        const source = match[1] as ScraperImageSource;
+        const id = Number(match[2]);
+        const deleted = await tx.scrapeResult.deleteMany({ where: { id, source, imageUrl: flag.imageUrl, isHidden: false } });
+        if (deleted.count) {
+          summary.deleted++;
+          deleteCounts[source]++;
+        }
+        delete state.flags[key];
+      }
+      await tx.setting.upsert({ where: { key: STATE_KEY }, update: { value: JSON.stringify(state) }, create: { key: STATE_KEY, value: JSON.stringify(state) } });
+    });
+  }
+
   const sources = ["projectjav", "pornrips"] as const;
-  const observationNow = options.observationNow ?? (options.now !== undefined ? () => options.now! : Date.now);
   for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
     const source = sources[sourceIndex];
     const sourceDeadline = sourceIndex === 0 ? Math.min(deadline, Date.now() + (deadline - Date.now()) / 2) : deadline;
@@ -169,18 +195,18 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
         await db.setting.upsert({ where: { key: STATE_KEY }, update: { value: JSON.stringify(state) }, create: { key: STATE_KEY, value: JSON.stringify(state) } });
         break;
       }
-      const observations: Array<{ id: number; source: ScraperImageSource; imageUrl: string; checkedAt: number; earliestPreviewAt: number; result: ProbeResult; allBroken: boolean; anyBroken: boolean }> = [];
+      const observations: Array<{ id: number; source: ScraperImageSource; imageUrl: string; anyBroken: boolean }> = [];
       for (const row of rows) {
         if (Date.now() >= sourceDeadline) break;
         cursor = row.id;
         summary.scanned++;
         if (row.imageUrl === null) {
-          observations.push({ id: row.id, source, imageUrl: "", checkedAt: observationNow(), earliestPreviewAt: observationNow(), result: "healthy", allBroken: false, anyBroken: false });
+          observations.push({ id: row.id, source, imageUrl: "", anyBroken: false });
           continue;
         }
         const previews = selectScraperPreviews(source, row.imageUrl);
         if (!previews.length) {
-          observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt: observationNow(), earliestPreviewAt: observationNow(), result: "healthy", allBroken: false, anyBroken: false });
+          observations.push({ id: row.id, source, imageUrl: row.imageUrl, anyBroken: false });
           continue;
         }
         const outcomes: Array<{ image: string; result: ProbeResult }> = [];
@@ -188,55 +214,33 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
           const probeKey = `${source}:${image}`;
           let cached = probes.get(probeKey);
           if (!cached) {
-            const result = await probe(source, image);
-            cached = { result, checkedAt: observationNow() };
+            cached = await probe(source, image);
             probes.set(probeKey, cached);
           }
-          outcomes.push({ image, result: cached.result });
+          outcomes.push({ image, result: cached });
         }
         summary.uniquePreviews = probes.size;
         const real = outcomes.filter(({ image }) => image.length > 0);
-        const allBroken = real.length > 0 && real.every(({ result }) => result === "broken");
         const anyBroken = real.some(({ result }) => result === "broken");
         const anyHealthy = real.some(({ result }) => result === "healthy");
-        const previewTimes = real.map(({ image }) => probes.get(`${source}:${image}`)!.checkedAt);
-        const checkedAt = previewTimes.length ? Math.max(...previewTimes) : observationNow();
-        const earliestPreviewAt = previewTimes.length ? Math.min(...previewTimes) : checkedAt;
-        const result: ProbeResult = allBroken ? "broken" : anyHealthy ? "healthy" : "inconclusive";
-        observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt, earliestPreviewAt, result, allBroken, anyBroken });
-        if (allBroken) summary.broken++;
+        observations.push({ id: row.id, source, imageUrl: row.imageUrl, anyBroken });
+        if (anyBroken) summary.broken++;
         else if (real.some(({ result }) => result === "inconclusive")) summary.inconclusive++;
-        if (real.some(({ result }) => result === "broken") && !allBroken) summary.partial++;
+        if (anyBroken && (anyHealthy || real.some(({ result }) => result === "inconclusive"))) summary.partial++;
 
       }
-      const day = new Date(started).toISOString().slice(0, 10);
       if (observations.length) await db.$transaction(async (tx) => {
           const freshSetting = await tx.setting.findUnique({ where: { key: STATE_KEY } });
           const fresh = parseHealthState(freshSetting?.value ?? null);
-          const checkedAt = Math.max(...observations.map((observation) => observation.checkedAt));
-          const cutoff = checkedAt - 26 * 60 * 60 * 1000;
-          for (const [id, flag] of Object.entries(fresh.flags)) {
-            if (flag.checkedAt < cutoff) delete fresh.flags[id];
-          }
-          for (const [id, confirmation] of Object.entries(fresh.confirmations)) {
-            if (checkedAt - confirmation.lastCheckedAt > 26 * 60 * 60 * 1000) delete fresh.confirmations[id];
-          }
           const removedRows = new Set<number>();
           for (const observation of observations) {
             const key = `${observation.source}:${observation.id}`;
-            const { source: rowSource, id, imageUrl, result } = observation;
-            const next = nextBrokenConfirmation(fresh.confirmations[key], imageUrl, result, observation.checkedAt);
-            if (next) fresh.confirmations[key] = next;
-            else delete fresh.confirmations[key];
-            if (observation.anyBroken) fresh.flags[key] = { checkedAt: observation.checkedAt, broken: true, imageUrl };
-            else delete fresh.flags[key];
-            const dayKey = `${day}:${rowSource}`;
-            if (observation.allBroken && isConfirmedBroken(fresh.confirmations[key], imageUrl, observation.earliestPreviewAt) && (fresh.dailyDeletes[dayKey] ?? 0) < MAX_DELETES_PER_SOURCE) {
+            const { source: rowSource, id, imageUrl } = observation;
+            delete fresh.confirmations[key];
+            delete fresh.flags[key];
+            if (observation.anyBroken) {
               const deleted = await tx.scrapeResult.deleteMany({ where: { id, source: rowSource, imageUrl, isHidden: false } });
               if (deleted.count) {
-                fresh.dailyDeletes[dayKey] = (fresh.dailyDeletes[dayKey] ?? 0) + 1;
-                delete fresh.confirmations[key];
-                delete fresh.flags[key];
                 removedRows.add(id);
               }
             }
@@ -244,7 +248,6 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
           const pageFullyProcessed = observations.length === rows.length;
           if (pageFullyProcessed && (rows.length < PAGE_SIZE || rows[rows.length - 1].id >= maxId)) delete fresh.resume[source];
           else fresh.resume[source] = cursor;
-          fresh.dailyDeletes = Object.fromEntries(Object.entries(fresh.dailyDeletes).filter(([storedDay]) => storedDay.slice(0, 10) >= day));
           await tx.setting.upsert({ where: { key: STATE_KEY }, update: { value: JSON.stringify(fresh) }, create: { key: STATE_KEY, value: JSON.stringify(fresh) } });
           summary.deleted += removedRows.size;
           deleteCounts[source] += removedRows.size;
@@ -257,7 +260,7 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
   return { ...summary, deletedBySource: deleteCounts };
 }
 
-export async function runImageHealthCleanup(options: { now?: number; probe?: ProbeFn; deadlineMs?: number; observationNow?: () => number } = {}) {
+export async function runImageHealthCleanup(options: { now?: number; probe?: ProbeFn; deadlineMs?: number } = {}) {
   const lockKey = "scraper_image_health:run_lock:v1";
   const lockValue = String(options.now ?? Date.now());
   const now = Number(lockValue);
