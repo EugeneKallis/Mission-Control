@@ -248,6 +248,46 @@ describe("runProjectJAVScrape", () => {
     }));
   });
 
+  test("skips exact Urination tags across mixed-case trimmed multi-tag listings", async () => {
+    mock.module("@/lib/db/queries", () => ({ scrapeResultExists, createScrapeResult }));
+    scrapeResultExists.mockClear();
+    createScrapeResult.mockClear();
+    const fetchPage = mock(async () => new Response("<div class='video-item'></div>"))
+      .mockResolvedValueOnce(new Response(
+        listingWithTags("DROP", ["ordinary", "  uRiNaTiOn  "])
+          + listingWithTags("LONG", ["Urination Video"])
+          + listing("TITLE", "ordinary"),
+      ));
+    globalThis.fetch = fetchPage as unknown as typeof fetch;
+
+    expect(await runProjectJAVScrape()).toEqual({ pages: 1, inserted: 2 });
+    expect(scrapeResultExists.mock.calls).toEqual([
+      ["magnet:?xt=urn:btih:LONG|"],
+      ["magnet:?xt=urn:btih:TITLE|"],
+    ]);
+    expect(createScrapeResult).toHaveBeenCalledTimes(2);
+  });
+
+  test("skips exact Breast Milk tags across mixed-case trimmed multi-tag listings", async () => {
+    mock.module("@/lib/db/queries", () => ({ scrapeResultExists, createScrapeResult }));
+    scrapeResultExists.mockClear();
+    createScrapeResult.mockClear();
+    const fetchPage = mock(async () => new Response("<div class='video-item'></div>"))
+      .mockResolvedValueOnce(new Response(
+        listingWithTags("DROP", ["ordinary", "  bReAsT mIlK  "])
+          + listingWithTags("LONG", ["Breast Milk Video"])
+          + listing("TITLE", "ordinary"),
+      ));
+    globalThis.fetch = fetchPage as unknown as typeof fetch;
+
+    expect(await runProjectJAVScrape()).toEqual({ pages: 1, inserted: 2 });
+    expect(scrapeResultExists.mock.calls).toEqual([
+      ["magnet:?xt=urn:btih:LONG|"],
+      ["magnet:?xt=urn:btih:TITLE|"],
+    ]);
+    expect(createScrapeResult).toHaveBeenCalledTimes(2);
+  });
+
   test("skips VR tag variants before DB lookups and continues pagination", async () => {
     mock.module("@/lib/db/queries", () => ({ scrapeResultExists, createScrapeResult }));
     scrapeResultExists.mockClear();

@@ -18,7 +18,11 @@ const VR_TAG = /(?:^|[^\p{L}\p{N}])(?:8k\s*vr|vr(?:\s*[- ]?\s*180)?|3d\s+vr|virt
 function shouldSkipItem(tags: string[]): boolean {
   return tags.some((tag) => {
     const normalized = tag.trim();
-    return normalized.toLowerCase() === "image video" || VR_TAG.test(normalized);
+    const normalizedTag = normalized.toLowerCase();
+    return normalizedTag === "image video"
+      || normalizedTag === "urination"
+      || normalizedTag === "breast milk"
+      || VR_TAG.test(normalized);
   });
 }
 
