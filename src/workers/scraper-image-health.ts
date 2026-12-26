@@ -28,10 +28,11 @@ interface HealthState {
   confirmations: Record<string, BrokenConfirmation>;
   flags: Record<string, { checkedAt: number; broken: boolean; imageUrl?: string }>;
   dailyDeletes: Record<string, number>;
+  resume: Partial<Record<ScraperImageSource, number>>;
 }
 
 function emptyState(): HealthState {
-  return { version: 1, confirmations: {}, flags: {}, dailyDeletes: {} };
+  return { version: 1, confirmations: {}, flags: {}, dailyDeletes: {}, resume: {} };
 }
 
 export function parseHealthState(value: string | null): HealthState {
@@ -137,67 +138,82 @@ export async function probePreview(source: ScraperImageSource, raw: string): Pro
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: ProbeFn; deadlineMs?: number } = {}) {
+async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: ProbeFn; deadlineMs?: number; observationNow?: () => number } = {}) {
   const started = options.now ?? Date.now();
   const deadline = Date.now() + (options.deadlineMs ?? MAX_RUNTIME_MS);
   const probe = options.probe ?? probePreview;
-  const summary = { scanned: 0, uniquePreviews: 0, broken: 0, inconclusive: 0, deleted: 0, partial: 0 };
-  const probes = new Map<string, ProbeResult>();
+  const summary = { scanned: 0, uniquePreviews: 0, broken: 0, inconclusive: 0, deleted: 0, partial: 0, incomplete: false };
+  const probes = new Map<string, { result: ProbeResult; checkedAt: number }>();
   const deleteCounts: Record<string, number> = { projectjav: 0, pornrips: 0 };
   const highWater = await db.scrapeResult.aggregate({ _max: { id: true } });
   const maxId = highWater._max.id ?? 0;
 
-  for (const source of ["projectjav", "pornrips"] as const) {
-    let cursor = 0;
-    while (cursor < maxId && Date.now() < deadline) {
+  const sources = ["projectjav", "pornrips"] as const;
+  const observationNow = options.observationNow ?? (options.now !== undefined ? () => options.now! : Date.now);
+  for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
+    const source = sources[sourceIndex];
+    const sourceDeadline = sourceIndex === 0 ? Math.min(deadline, Date.now() + (deadline - Date.now()) / 2) : deadline;
+    const stored = await db.setting.findUnique({ where: { key: STATE_KEY } });
+    const savedCursor = parseHealthState(stored?.value ?? null).resume[source];
+    let cursor = Number.isInteger(savedCursor) && savedCursor! >= 0 && savedCursor! < maxId ? savedCursor! : 0;
+    while (Date.now() < sourceDeadline) {
       const rows = await db.scrapeResult.findMany({
         where: { source, isHidden: false, id: { gt: cursor, lte: maxId } },
         orderBy: { id: "asc" }, take: PAGE_SIZE,
         select: { id: true, source: true, imageUrl: true, isHidden: true },
       });
-      if (rows.length === 0) break;
-      const observations: Array<{ id: number; source: ScraperImageSource; imageUrl: string; checkedAt: number; result: ProbeResult; allBroken: boolean; anyBroken: boolean }> = [];
+      if (rows.length === 0) {
+        const setting = await db.setting.findUnique({ where: { key: STATE_KEY } });
+        const state = parseHealthState(setting?.value ?? null);
+        delete state.resume[source];
+        await db.setting.upsert({ where: { key: STATE_KEY }, update: { value: JSON.stringify(state) }, create: { key: STATE_KEY, value: JSON.stringify(state) } });
+        break;
+      }
+      const observations: Array<{ id: number; source: ScraperImageSource; imageUrl: string; checkedAt: number; earliestPreviewAt: number; result: ProbeResult; allBroken: boolean; anyBroken: boolean }> = [];
       for (const row of rows) {
-        if (Date.now() >= deadline) break;
+        if (Date.now() >= sourceDeadline) break;
         cursor = row.id;
         summary.scanned++;
         if (row.imageUrl === null) {
-          observations.push({ id: row.id, source, imageUrl: "", checkedAt: options.now === undefined ? Date.now() : started, result: "healthy", allBroken: false, anyBroken: false });
+          observations.push({ id: row.id, source, imageUrl: "", checkedAt: observationNow(), earliestPreviewAt: observationNow(), result: "healthy", allBroken: false, anyBroken: false });
           continue;
         }
         const previews = selectScraperPreviews(source, row.imageUrl);
         if (!previews.length) {
-          observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt: options.now === undefined ? Date.now() : started, result: "healthy", allBroken: false, anyBroken: false });
+          observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt: observationNow(), earliestPreviewAt: observationNow(), result: "healthy", allBroken: false, anyBroken: false });
           continue;
         }
         const outcomes: Array<{ image: string; result: ProbeResult }> = [];
         for (const image of previews) {
           const probeKey = `${source}:${image}`;
-          let result = probes.get(probeKey);
-          if (!result) {
-            result = await probe(source, image);
-            probes.set(probeKey, result);
+          let cached = probes.get(probeKey);
+          if (!cached) {
+            const result = await probe(source, image);
+            cached = { result, checkedAt: observationNow() };
+            probes.set(probeKey, cached);
           }
-          outcomes.push({ image, result });
+          outcomes.push({ image, result: cached.result });
         }
         summary.uniquePreviews = probes.size;
         const real = outcomes.filter(({ image }) => image.length > 0);
         const allBroken = real.length > 0 && real.every(({ result }) => result === "broken");
         const anyBroken = real.some(({ result }) => result === "broken");
         const anyHealthy = real.some(({ result }) => result === "healthy");
-        const checkedAt = options.now === undefined ? Date.now() : started;
+        const previewTimes = real.map(({ image }) => probes.get(`${source}:${image}`)!.checkedAt);
+        const checkedAt = previewTimes.length ? Math.max(...previewTimes) : observationNow();
+        const earliestPreviewAt = previewTimes.length ? Math.min(...previewTimes) : checkedAt;
         const result: ProbeResult = allBroken ? "broken" : anyHealthy ? "healthy" : "inconclusive";
-        observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt, result, allBroken, anyBroken });
+        observations.push({ id: row.id, source, imageUrl: row.imageUrl, checkedAt, earliestPreviewAt, result, allBroken, anyBroken });
         if (allBroken) summary.broken++;
         else if (real.some(({ result }) => result === "inconclusive")) summary.inconclusive++;
         if (real.some(({ result }) => result === "broken") && !allBroken) summary.partial++;
 
       }
-      const day = new Date(options.now === undefined ? Date.now() : started).toISOString().slice(0, 10);
+      const day = new Date(started).toISOString().slice(0, 10);
       if (observations.length) await db.$transaction(async (tx) => {
           const freshSetting = await tx.setting.findUnique({ where: { key: STATE_KEY } });
           const fresh = parseHealthState(freshSetting?.value ?? null);
-          const checkedAt = observations.at(-1)?.checkedAt ?? (options.now === undefined ? Date.now() : started);
+          const checkedAt = Math.max(...observations.map((observation) => observation.checkedAt));
           const cutoff = checkedAt - 26 * 60 * 60 * 1000;
           for (const [id, flag] of Object.entries(fresh.flags)) {
             if (flag.checkedAt < cutoff) delete fresh.flags[id];
@@ -215,7 +231,7 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
             if (observation.anyBroken) fresh.flags[key] = { checkedAt: observation.checkedAt, broken: true, imageUrl };
             else delete fresh.flags[key];
             const dayKey = `${day}:${rowSource}`;
-            if (observation.allBroken && isConfirmedBroken(fresh.confirmations[key], imageUrl, observation.checkedAt) && (fresh.dailyDeletes[dayKey] ?? 0) < MAX_DELETES_PER_SOURCE) {
+            if (observation.allBroken && isConfirmedBroken(fresh.confirmations[key], imageUrl, observation.earliestPreviewAt) && (fresh.dailyDeletes[dayKey] ?? 0) < MAX_DELETES_PER_SOURCE) {
               const deleted = await tx.scrapeResult.deleteMany({ where: { id, source: rowSource, imageUrl, isHidden: false } });
               if (deleted.count) {
                 fresh.dailyDeletes[dayKey] = (fresh.dailyDeletes[dayKey] ?? 0) + 1;
@@ -225,19 +241,23 @@ async function runImageHealthCleanupUnlocked(options: { now?: number; probe?: Pr
               }
             }
           }
+          const pageFullyProcessed = observations.length === rows.length;
+          if (pageFullyProcessed && (rows.length < PAGE_SIZE || rows[rows.length - 1].id >= maxId)) delete fresh.resume[source];
+          else fresh.resume[source] = cursor;
           fresh.dailyDeletes = Object.fromEntries(Object.entries(fresh.dailyDeletes).filter(([storedDay]) => storedDay.slice(0, 10) >= day));
           await tx.setting.upsert({ where: { key: STATE_KEY }, update: { value: JSON.stringify(fresh) }, create: { key: STATE_KEY, value: JSON.stringify(fresh) } });
           summary.deleted += removedRows.size;
           deleteCounts[source] += removedRows.size;
       });
-      if (Date.now() >= deadline) break;
-      if (rows.length < PAGE_SIZE) break;
+      if (Date.now() >= sourceDeadline) break;
+      if (observations.length < rows.length || (rows.length < PAGE_SIZE && observations.length === rows.length) || rows[rows.length - 1].id >= maxId) break;
     }
+    if (Date.now() >= sourceDeadline) summary.incomplete = true;
   }
   return { ...summary, deletedBySource: deleteCounts };
 }
 
-export async function runImageHealthCleanup(options: { now?: number; probe?: ProbeFn; deadlineMs?: number } = {}) {
+export async function runImageHealthCleanup(options: { now?: number; probe?: ProbeFn; deadlineMs?: number; observationNow?: () => number } = {}) {
   const lockKey = "scraper_image_health:run_lock:v1";
   const lockValue = String(options.now ?? Date.now());
   const now = Number(lockValue);
