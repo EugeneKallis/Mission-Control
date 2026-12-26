@@ -40,6 +40,11 @@ export const WORKER_REGISTRY: Record<string, { path: string; description: string
     description: "Creates a verified database backup and refreshes release, DNS, and TLS checks",
     defaultCron: "0 3 * * *",
   },
+  "scraper-image-health": {
+    path: "src/workers/scraper-image-health.ts",
+    description: "Checks saved scraper previews and removes confirmed broken-image rows",
+    defaultCron: "15 3 * * *",
+  },
 };
 
 /** Ensure the default worker timers exist in the DB (disabled by default). */
@@ -54,7 +59,7 @@ async function ensureDefaultTimers() {
         name: worker.path.split("/").pop()?.replace(".ts", "") ?? key,
         workerPath: worker.path,
         cronExpression: worker.defaultCron,
-        enabled: key === "operations", // Backups and read-only checks run automatically.
+        enabled: key === "operations" || key === "scraper-image-health", // Operations and bounded scraper maintenance run automatically.
       });
     }
   }

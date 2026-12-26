@@ -12,6 +12,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { listScrapeResults } from "@/lib/db/queries";
+import { isBrokenFlagFresh, selectScraperPreviews } from "@/lib/scraper-image-health";
 
 const PAGE_SIZE = 20;
 
@@ -20,6 +21,7 @@ export async function GET(request: NextRequest) {
   const source = searchParams.get("source") ?? "projectjav";
   const cursorCreatedAt = searchParams.get("cursorCreatedAt");
   const cursorId = searchParams.get("cursorId");
+  const brokenOnly = searchParams.get("brokenOnly") === "1";
   const hasCursorCreatedAt = cursorCreatedAt !== null;
   const hasCursorId = cursorId !== null;
 
@@ -43,23 +45,36 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const [rows, groupedCounts] = await Promise.all([
-      listScrapeResults(source, { limit: PAGE_SIZE + 1, after }),
+    const [initialRows, groupedCounts, stateRow] = await Promise.all([
+      listScrapeResults(source, { limit: brokenOnly ? 500 : PAGE_SIZE + 1, after }),
       db.scrapeResult.groupBy({
         by: ["source"],
         where: { isHidden: false },
         _count: { _all: true },
       }),
+      brokenOnly ? db.setting.findUnique({ where: { key: "scraper_image_health:v1" } }) : Promise.resolve(null),
     ]);
+    let rows = initialRows;
+    let flags: Record<string, { checkedAt: number; broken: boolean; imageUrl?: string }> = {};
+    if (brokenOnly) {
+      try { flags = JSON.parse(stateRow?.value ?? "{}").flags ?? {}; } catch { flags = {}; }
+      const now = Date.now();
+      const matches = (r: (typeof rows)[number]) => flags[`${source}:${r.id}`]?.broken && flags[`${source}:${r.id}`]?.imageUrl === r.imageUrl && isBrokenFlagFresh(flags[`${source}:${r.id}`]?.checkedAt, now);
+      let candidate = rows.filter(matches);
+      let scanAfter = rows.at(-1);
+      while (candidate.length < PAGE_SIZE + 1 && rows.length === 500 && scanAfter) {
+        rows = await listScrapeResults(source, { limit: 500, after: { createdAt: scanAfter.createdAt, id: scanAfter.id } });
+        scanAfter = rows.at(-1);
+        candidate = candidate.concat(rows.filter(matches));
+      }
+      rows = candidate;
+    }
     const emittedRows = rows.slice(0, PAGE_SIZE);
     const results = emittedRows.map((r) => {
       const tags = r.tags ? r.tags.split(",").filter(Boolean) : [];
-      let images: string[] = [];
-      let mainImage = r.imageUrl;
-      if (r.source === "pornrips" && r.imageUrl) {
-        images = r.imageUrl.split(",").filter(Boolean);
-        if (images.length > 0) mainImage = images[0];
-      }
+      const images = r.source === "pornrips" ? selectScraperPreviews("pornrips", r.imageUrl) : [];
+      const projectjavPreview = r.source === "projectjav" ? selectScraperPreviews("projectjav", r.imageUrl)[0] ?? null : null;
+      const mainImage = r.source === "pornrips" ? images[0] ?? null : projectjavPreview;
       return {
         id: r.id,
         source: r.source,

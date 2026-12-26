@@ -14,6 +14,7 @@
 import { load } from "cheerio";
 import { fetchHtml, isPixHostShowUrl, sanitizeTitle, scrapePixHost } from "./shared";
 import { createScrapeResult, scrapeResultExists } from "@/lib/db/queries";
+import { selectScraperPreviews } from "@/lib/scraper-image-health";
 
 const BASE_URL = "https://pornrips.to/category/1080p/";
 const MAX_PAGES = 1;
@@ -67,8 +68,8 @@ export function parsePornRipsListing(html: string): ParsedItem[] {
     // The site changed — download.php?id=X&type=* endpoints are 404.
     // Instead, the real .torrent file URL is extracted from the detail
     // page during enrichPornRipsItem below.
-    let torrent = "";
-    let magnet = "";
+    const torrent = "";
+    const magnet = "";
 
     let thumb = "";
     const thumbImg = $el.find(".wrapper-excerpt-thumbnail img");
@@ -203,7 +204,7 @@ export async function runPornRipsScrape(): Promise<{ pages: number; inserted: nu
 
       const title = sanitizeTitle(item.title);
       const tagsStr = item.tags.join(",");
-      const imgURL = item.images.length > 0 ? item.images.join(",") : item.thumb;
+      const imgURL = selectScraperPreviews("pornrips", item.images.length > 0 ? item.images.join(",") : item.thumb).join(",");
       const uniqueKey = `|${torrentURL}`;
 
       if (await scrapeResultExists(uniqueKey)) continue;

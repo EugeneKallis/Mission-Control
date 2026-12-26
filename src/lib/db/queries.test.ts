@@ -105,6 +105,17 @@ describe("createScrapeResult", () => {
     expect(r.isDownloaded).toBe(false);
   });
 
+  test("strips download badges and stores only displayed preview slots for scraper sources", async () => {
+    const q = await loadQueries("sr-preview-slots");
+    const row = await q.createScrapeResult({
+      source: "pornrips",
+      title: "Preview slots",
+      uniqueKey: "preview-slots",
+      imageUrl: "https://x/torrent.png,https://img3.pixhost.cc/a.jpg,https://x/k2s.png,https://img3.pixhost.cc/b.jpg,https://img3.pixhost.cc/c.jpg",
+    });
+    expect(row.imageUrl).toBe("https://img3.pixhost.cc/a.jpg,https://img3.pixhost.cc/b.jpg");
+  });
+
   test("is idempotent on uniqueKey (no duplicate insert)", async () => {
     const q = await loadQueries("sr2");
     const first = await q.createScrapeResult({

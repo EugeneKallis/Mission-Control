@@ -6,6 +6,7 @@
 import { db } from "./index";
 import type { Prisma } from "@prisma/client";
 import { buildThresholds, DEFAULT_PVE_THRESHOLDS, type PveThresholds } from "@/lib/pve-alerts";
+import { selectScraperPreviews } from "@/lib/scraper-image-health";
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -457,6 +458,9 @@ export async function createScrapeResult(data: {
   fileSize?: string | null;
   tags?: string | null;
 }) {
+  if (data.source === "projectjav" || data.source === "pornrips") {
+    data = { ...data, imageUrl: selectScraperPreviews(data.source, data.imageUrl).join(",") || null };
+  }
   // ON CONFLICT(unique_key) DO NOTHING equivalent
   const existing = await db.scrapeResult.findUnique({ where: { uniqueKey: data.uniqueKey } });
   if (existing) return existing;

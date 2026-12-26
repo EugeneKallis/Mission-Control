@@ -31,6 +31,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await testDB.db.scrapeResult.deleteMany();
+  await testDB.db.setting.deleteMany({ where: { key: "scraper_image_health:v1" } });
 });
 
 async function loadRoute() {
@@ -136,11 +137,11 @@ describe("GET /api/scraper/results", () => {
     expect(body.results[0].tags).toEqual([]);
   });
 
-  test("pornrips source splits imageUrl into images array and picks first as image", async () => {
+  test("pornrips source returns only its two selected real preview slots", async () => {
     await seed({
       source: "pornrips",
       title: "Pornrips item",
-      imageUrl: "https://a.example/1.jpg,https://a.example/2.jpg,https://a.example/3.jpg",
+      imageUrl: "https://a.example/torrent.png,https://a.example/1.jpg,https://a.example/k2s.png,https://a.example/2.jpg,https://a.example/3.jpg",
     });
     const { GET } = await loadRoute();
     const res = await GET(getRequest("/api/scraper/results?source=pornrips"));
@@ -151,7 +152,6 @@ describe("GET /api/scraper/results", () => {
     expect(body.results[0].images).toEqual([
       "https://a.example/1.jpg",
       "https://a.example/2.jpg",
-      "https://a.example/3.jpg",
     ]);
   });
 
@@ -168,6 +168,34 @@ describe("GET /api/scraper/results", () => {
     };
     expect(body.results[0].image).toBe("https://a.example/cover.jpg");
     expect(body.results[0].images).toEqual([]);
+  });
+
+  test("broken preview filter is applied before the cursor page and hide-all is not invoked by GET", async () => {
+    const broken = await seed({ source: "pornrips", title: "Broken", imageUrl: "https://img3.pixhost.cc/a.jpg" });
+    await seed({ source: "pornrips", title: "Healthy", imageUrl: "https://img3.pixhost.cc/b.jpg" });
+    await testDB.db.setting.create({ data: { key: "scraper_image_health:v1", value: JSON.stringify({ version: 1, confirmations: {}, dailyDeletes: {}, flags: { [`pornrips:${broken.id}`]: { checkedAt: Date.now(), broken: true, imageUrl: broken.imageUrl } } }) } });
+    const { GET } = await loadRoute();
+    const res = await GET(getRequest("/api/scraper/results?source=pornrips&brokenOnly=1"));
+    const body = await jsonBody(res) as { results: Array<{ id: number }> };
+    expect(body.results.map((row) => row.id)).toEqual([broken.id]);
+  });
+
+  test("broken filter paginates filtered rows instead of slicing visible rows first", async () => {
+    const brokenRows = [];
+    for (let i = 0; i < 45; i++) {
+      const row = await seed({ source: "projectjav", title: `health-${i}`, imageUrl: `https://images.projectjav.com/${i}.webp` });
+      if (i % 2 === 0) brokenRows.push(row);
+    }
+    await testDB.db.setting.create({ data: { key: "scraper_image_health:v1", value: JSON.stringify({ version: 1, confirmations: {}, dailyDeletes: {}, flags: Object.fromEntries(brokenRows.map((row) => [`projectjav:${row.id}`, { checkedAt: Date.now(), broken: true, imageUrl: row.imageUrl }])) }) } });
+    const { GET } = await loadRoute();
+    const first = await GET(getRequest("/api/scraper/results?source=projectjav&brokenOnly=1"));
+    const firstBody = await jsonBody(first) as { results: Array<{ id: number }>; nextCursor: { createdAt: string; id: number } | null };
+    expect(firstBody.results.map((row) => row.id)).toEqual(brokenRows.slice(0, 20).map((row) => row.id));
+    expect(firstBody.nextCursor?.id).toBe(brokenRows[19].id);
+    const second = await GET(getRequest(`/api/scraper/results?source=projectjav&brokenOnly=1&cursorCreatedAt=${encodeURIComponent(firstBody.nextCursor!.createdAt)}&cursorId=${firstBody.nextCursor!.id}`));
+    const secondBody = await jsonBody(second) as { results: Array<{ id: number }>; nextCursor: unknown };
+    expect(secondBody.results.map((row) => row.id)).toEqual(brokenRows.slice(20).map((row) => row.id));
+    expect(secondBody.nextCursor).toBeNull();
   });
 
   test("maps response fields from DB column names (magnet/torrent/is_downloaded/is_hidden/created_at)", async () => {

@@ -63,6 +63,7 @@ export function ScraperPage({
   const [hideAllConfirmOpen, setHideAllConfirmOpen] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [brokenOnly, setBrokenOnly] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const renderedSourceRef = useRef(initialSource);
@@ -89,7 +90,7 @@ export function ScraperPage({
     const generation = resetPagination();
     setLoading(true);
     try {
-      const res = await fetch(`/api/scraper/results?source=${source}`);
+      const res = await fetch(`/api/scraper/results?source=${source}${brokenOnly ? "&brokenOnly=1" : ""}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as Partial<ScrapeResultsPage>;
       if (generation !== requestGenerationRef.current) return;
@@ -109,7 +110,7 @@ export function ScraperPage({
         setLoading(false);
       }
     }
-  }, [resetPagination, source, toast]);
+  }, [brokenOnly, resetPagination, source, toast]);
 
   const fetchNextPage = useCallback(async () => {
     const cursor = nextCursorRef.current;
@@ -127,6 +128,7 @@ export function ScraperPage({
         cursorCreatedAt: cursor.createdAt,
         cursorId: String(cursor.id),
       });
+      if (brokenOnly) params.set("brokenOnly", "1");
       const res = await fetch(`/api/scraper/results?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as Partial<ScrapeResultsPage>;
@@ -162,7 +164,7 @@ export function ScraperPage({
         setLoadingMore(false);
       }
     }
-  }, [toast]);
+  }, [brokenOnly, toast]);
 
   useLayoutEffect(() => {
     renderedSourceRef.current = source;
@@ -178,7 +180,7 @@ export function ScraperPage({
 
   useEffect(() => {
     void fetchResultsRef.current();
-  }, [source]);
+  }, [source, brokenOnly]);
 
   // ── Poll scraping status every 2s (for the spinner state) ────────────
 
@@ -552,6 +554,8 @@ export function ScraperPage({
                 <button
                   type="button"
                   onClick={() => setHideAllConfirmOpen(true)}
+                  disabled={brokenOnly}
+                  title={brokenOnly ? "Hide All is unavailable while filtering broken previews" : undefined}
                   className="flex items-center gap-2 py-2 px-4 text-sm font-semibold rounded-[var(--radius-button)] transition-all bg-warning/15 text-warning border border-warning/30"
                 >
                   <span className="material-symbols-outlined text-lg">
@@ -560,6 +564,14 @@ export function ScraperPage({
                   Hide All
                 </button>
               </div>
+              <button
+                type="button"
+                aria-pressed={brokenOnly}
+                onClick={() => setBrokenOnly((value) => !value)}
+                className={`py-2 px-4 text-sm font-semibold rounded-[var(--radius-button)] border ${brokenOnly ? "bg-error/15 text-error border-error/30" : "bg-surface text-on-surface border-outline-variant/30"}`}
+              >
+                {brokenOnly ? "Showing broken previews" : "Broken previews"}
+              </button>
               <div className="inline">
                 <button
                   id="undo-hide-btn"
