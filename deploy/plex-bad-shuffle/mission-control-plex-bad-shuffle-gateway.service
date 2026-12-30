@@ -1,0 +1,33 @@
+[Unit]
+Description=Mission Control scoped Plex bad shuffle gateway (CT113)
+After=network-online.target plexmediaserver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/mission-control/deploy/plex-bad-shuffle
+ExecStart=/usr/bin/python3 /opt/mission-control/deploy/plex-bad-shuffle/gateway.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadWritePaths=/etc/mission-control/plex-bad-shuffle
+ReadOnlyPaths=/mnt/zurg
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+[Unit]
+Description=Mission Control on-demand read-only Zurg verdict feed
+After=network.target
+
+[Service]
+Type=simple
+User=mc-verdict-feed
+Group=mc-verdict-feed
+WorkingDirectory=/opt/mission-control/deploy/plex-bad-verdict-feed
+ExecStart=/usr/bin/python3 /opt/mission-control/deploy/plex-bad-verdict-feed/feed.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+ReadOnlyPaths=/run/mission-control-verdict
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

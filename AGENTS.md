@@ -1354,3 +1354,9 @@ first, files second—with one confirmation. Routes reuse the shared
 `resolveLocalArrClient()` resolver (`src/app/api/local-arrs/_shared.ts`); 400
 on bad id/slug/monitor, 503 on missing key, 502 on upstream failure.
 
+
+### Plex bad shuffle
+
+See [docs/PLEX_BAD_SHUFFLE.md](docs/PLEX_BAD_SHUFFLE.md) for the worker,
+CT110/113/199 rollout and CT199 manifest-reader privilege boundary. It is a
+Worker Timer preset (`plex-bad-shuffle`, `*/30 * * * *`), not a second scheduler.

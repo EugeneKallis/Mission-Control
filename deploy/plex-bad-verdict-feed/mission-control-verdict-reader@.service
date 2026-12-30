@@ -1,0 +1,31 @@
+[Unit]
+Description=Mission Control one-request Zurg manifest reader
+
+[Service]
+Type=exec
+User=root
+Group=root
+WorkingDirectory=/opt/mission-control/deploy/plex-bad-verdict-feed
+Environment=MC_VERDICT_READER=1
+ExecStart=/usr/bin/python3 /opt/mission-control/deploy/plex-bad-verdict-feed/feed.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=15
+RuntimeMaxSec=15
+KillMode=process
+NoNewPrivileges=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadOnlyPaths=/docker/zurg/data

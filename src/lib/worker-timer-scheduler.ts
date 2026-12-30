@@ -45,6 +45,11 @@ export const WORKER_REGISTRY: Record<string, { path: string; description: string
     description: "Checks saved scraper previews and removes confirmed broken-image rows",
     defaultCron: "15 3 * * *",
   },
+  "plex-bad-shuffle": {
+    path: "src/workers/plex-bad-shuffle.ts",
+    description: "Checks exact-file Plex shuffle candidates (disabled until separately provisioned)",
+    defaultCron: "*/30 * * * *",
+  },
 };
 
 /** Ensure the default worker timers exist in the DB (disabled by default). */

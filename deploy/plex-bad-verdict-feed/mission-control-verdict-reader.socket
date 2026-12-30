@@ -1,0 +1,15 @@
+[Unit]
+Description=Mission Control scoped Zurg manifest reader socket
+
+[Socket]
+ListenStream=/run/mission-control-verdict/reader.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=mc-verdict-feed
+DirectoryMode=0751
+Backlog=8
+Accept=yes
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target
