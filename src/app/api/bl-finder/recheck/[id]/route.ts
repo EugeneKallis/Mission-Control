@@ -7,8 +7,10 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { probeFileReadable } from "@/lib/broken-link";
+import { isAuthorizedBlFinderFile, requireBlFinderRequest } from "@/lib/bl-finder-security";
 import {
   getFileCheck,
+  getBlFinderConfig,
   markFileChecking,
   setFileCheckResult,
 } from "@/lib/db/queries";
@@ -17,6 +19,8 @@ export async function POST(
   _request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireBlFinderRequest(_request);
+  if (denied) return denied;
   const { id: idStr } = await context.params;
   const id = Number(idStr);
   if (!Number.isInteger(id) || id <= 0) {
@@ -30,8 +34,14 @@ export async function POST(
     return NextResponse.json({ error: `Row not found: ${(err as Error).message}` }, { status: 404 });
   }
 
+  const scanPath = (await getBlFinderConfig()).scanPath;
+  if (!(await isAuthorizedBlFinderFile(row.filePath, scanPath))) return NextResponse.json({ error: "Path outside active scan authorization" }, { status: 409 });
+
   try {
     await markFileChecking(id);
+    if ((await getBlFinderConfig()).scanPath !== scanPath || !(await isAuthorizedBlFinderFile(row.filePath, scanPath))) {
+      return NextResponse.json({ error: "Path authorization changed before probe" }, { status: 409 });
+    }
     const probe = await probeFileReadable(row.filePath);
     const updated = await setFileCheckResult(id, {
       ok: probe.ok,

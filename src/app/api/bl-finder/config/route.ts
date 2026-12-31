@@ -4,6 +4,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 import { getConfig } from "@/lib/config";
 import {
   DEFAULT_BLFINDER_CONFIG,
@@ -21,27 +22,32 @@ const configSchema = z.object({
   recheckAgeDays: z.number().int().min(0).max(365).optional(),
   discoverIntervalSec: z.number().int().min(0).max(7 * 24 * 60 * 60).optional(),
   mediaDirs: z.array(z.string()).optional(),
+  scanPath: z.string().optional(),
 });
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
+  const config = await getBlFinderConfig();
   try {
-    const config = await getBlFinderConfig();
-    const appConfig = getConfig();
+    config.scanPath = await validateCurrentBlFinderPath(config.scanPath);
     return NextResponse.json({
       config,
-      defaults: DEFAULT_BLFINDER_CONFIG,
-      env: {
-        mediaBasePath: appConfig.mediaBasePath,
-        mediaDirectories: appConfig.mediaDirectories,
-      },
+      pathAvailability: { available: true },
+      defaults: { ...DEFAULT_BLFINDER_CONFIG, scanPath: getConfig().specialMediaPath },
     });
-  } catch (err) {
-    console.error("GET /api/bl-finder/config failed:", err);
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
+  } catch {
+    return NextResponse.json({
+      config,
+      pathAvailability: { available: false, reason: "The saved scan path is unavailable or invalid." },
+      defaults: { ...DEFAULT_BLFINDER_CONFIG, scanPath: getConfig().specialMediaPath },
+    });
   }
 }
 
 export async function PUT(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   let body: unknown;
   try {
     body = await request.json();
@@ -55,9 +61,16 @@ export async function PUT(request: NextRequest) {
       { status: 400 },
     );
   }
+  if (parsed.data.scanPath !== undefined) {
+    try {
+      parsed.data.scanPath = await validateCurrentBlFinderPath(parsed.data.scanPath);
+    } catch {
+      return NextResponse.json({ error: "Invalid scan path for the active Zurg mount" }, { status: 400 });
+    }
+  }
   try {
     const config = await setBlFinderConfig(parsed.data);
-    if (!config.enabled) {
+    if (parsed.data.enabled === false) {
       // Do not leave the page showing a recent pass after the checker has
       // been disabled. Also cancel a queued forced wake so it cannot run
       // after the setting changes.

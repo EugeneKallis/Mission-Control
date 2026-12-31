@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
+import { dirname } from "path";
 import { extOf, isMedia, type FileCheckSeed } from "./broken-link";
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
@@ -61,10 +62,10 @@ describe("discoverFiles (real temp tree)", () => {
     await mkdir(movies, { recursive: true });
     await mkdir(specials, { recursive: true });
 
-    // Create real target files.
-    const targetA = join(root, "_targetA.mkv");
-    const targetB = join(root, "_targetB.mp4");
-    const targetC = join(root, "_targetC.jpg"); // non-media target
+    // Keep positive symlink targets inside the section that owns each link.
+    const targetA = join(movies, "_targetA.mkv");
+    const targetB = join(specials, "_targetB.mp4");
+    const targetC = join(movies, "_targetC.jpg"); // non-media target
     await writeFile(targetA, "");
     await writeFile(targetB, "");
     await writeFile(targetC, "");
@@ -72,6 +73,8 @@ describe("discoverFiles (real temp tree)", () => {
     // Media symlinks (should be picked up).
     await symlink(targetA, join(movies, "alpha.mkv"));
     await symlink(targetB, join(specials, "beta.mp4"));
+    // A link into another active section is outside this section's authority.
+    await symlink(targetA, join(specials, "cross-section.mkv"));
     // Non-media symlink (should be skipped).
     await symlink(targetC, join(movies, "cover.jpg"));
     // Regular media files are also checked (Zurg's visible library uses these).
@@ -84,11 +87,14 @@ describe("discoverFiles (real temp tree)", () => {
       basePath: root,
       mediaDirs: ["movies", "special"],
       concurrency: 4,
+      fixtureMountRoot: dirname(root),
+      fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
     });
 
     const paths = seeds.map((s: FileCheckSeed) => s.filePath).sort();
     expect(paths).toContain(join(root, "movies/alpha.mkv"));
     expect(paths).toContain(join(root, "special/beta.mp4"));
+    expect(paths).not.toContain(join(root, "special/cross-section.mkv"));
     expect(paths).not.toContain(join(root, "movies/cover.jpg"));
     expect(paths).toContain(join(root, "special/visible.mkv"));
 
@@ -101,7 +107,7 @@ describe("discoverFiles (real temp tree)", () => {
     expect(visible.fileSize).toBe(4);
   });
 
-  test("includes broken symlinks as seeds (fileSize=null)", async () => {
+  test("skips unresolved symlinks safely", async () => {
     const movies = join(root, "movies");
     await mkdir(movies, { recursive: true });
     const dangling = join(root, "this/does/not/exist.mkv");
@@ -112,10 +118,27 @@ describe("discoverFiles (real temp tree)", () => {
       basePath: root,
       mediaDirs: ["movies"],
       concurrency: 4,
+      fixtureMountRoot: dirname(root),
+      fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
     });
 
-    expect(seeds).toHaveLength(1);
-    expect(seeds[0].fileSize).toBeNull();
+    expect(seeds).toHaveLength(0);
+  });
+
+  test("stops discovery when the selected path changes mid-walk", async () => {
+    const movies = join(root, "movies");
+    await mkdir(movies, { recursive: true });
+    await writeFile(join(movies, "still.mkv"), "data");
+    let checks = 0;
+    const { discoverFiles } = await import("./broken-link?bust=" + Date.now());
+    const seeds = await discoverFiles({
+      basePath: root,
+      mediaDirs: ["movies"],
+      fixtureMountRoot: dirname(root),
+      fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
+      isPathCurrent: async () => ++checks < 2,
+    });
+    expect(seeds).toEqual([]);
   });
 
   test("skips dirs whose media name doesn't exist", async () => {

@@ -7,6 +7,7 @@ import { db } from "./index";
 import type { Prisma } from "@prisma/client";
 import { buildThresholds, DEFAULT_PVE_THRESHOLDS, type PveThresholds } from "@/lib/pve-alerts";
 import { selectScraperPreviews } from "@/lib/scraper-image-health";
+import { getConfig as getRuntimeConfig } from "@/lib/config";
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -783,6 +784,7 @@ export interface ListFileChecksOptions {
   search?: string;
   limit?: number;
   offset?: number;
+  scanPath?: string;
 }
 
 export async function listFileChecks(opts: ListFileChecksOptions = {}) {
@@ -790,6 +792,8 @@ export async function listFileChecks(opts: ListFileChecksOptions = {}) {
   if (opts.status) where.status = opts.status;
   if (opts.mediaDir) where.mediaDir = opts.mediaDir;
   if (opts.search) where.filePath = { contains: opts.search };
+  if (opts.scanPath) where.filePath = { startsWith: `${opts.scanPath}/`, ...(opts.search ? { contains: opts.search } : {}) };
+  if (opts.scanPath) where.NOT = [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }];
   return db.fileCheck.findMany({
     where,
     orderBy: [{ lastChecked: "asc" }],
@@ -803,6 +807,8 @@ export async function countFileChecks(opts: ListFileChecksOptions = {}) {
   if (opts.status) where.status = opts.status;
   if (opts.mediaDir) where.mediaDir = opts.mediaDir;
   if (opts.search) where.filePath = { contains: opts.search };
+  if (opts.scanPath) where.filePath = { startsWith: `${opts.scanPath}/`, ...(opts.search ? { contains: opts.search } : {}) };
+  if (opts.scanPath) where.NOT = [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }];
   return db.fileCheck.count({ where });
 }
 
@@ -829,17 +835,19 @@ export async function getFileCheckByPath(filePath: string) {
 export async function pickFilesDueForCheck(
   limit: number,
   recheckAgeDays: number,
+  scanPath?: string,
 ) {
   const cutoff = new Date(Date.now() - recheckAgeDays * 24 * 60 * 60 * 1000);
   return db.fileCheck.findMany({
     where: {
       isIgnored: false,
+      ...(scanPath ? { filePath: { startsWith: `${scanPath}/` } } : {}),
       OR: [
         { status: "pending" },
         { lastChecked: null },
         { lastChecked: { lt: cutoff } },
       ],
-      NOT: { status: "checking" },
+      NOT: scanPath ? [{ status: "checking" }, { filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }] : { status: "checking" },
     },
     orderBy: [{ lastChecked: "asc" }],
     take: limit,
@@ -877,11 +885,13 @@ export async function setFileCheckResult(
  * Reset rows that are stuck in `checking` (i.e. the worker crashed mid-probe)
  * back to `pending` so the next tick can pick them up.
  */
-export async function resetStaleChecking(graceMs: number) {
+export async function resetStaleChecking(graceMs: number, scanPath?: string) {
   const cutoff = new Date(Date.now() - graceMs);
   return db.fileCheck.updateMany({
     where: {
       status: "checking",
+      ...(scanPath ? { filePath: { startsWith: `${scanPath}/` } } : {}),
+      ...(scanPath ? { NOT: [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }] } : {}),
       OR: [
         { lastChecked: null },
         { lastChecked: { lt: cutoff } },
@@ -902,6 +912,7 @@ export async function markAllFilesRecheck(opts: {
   status?: string;
   mediaDir?: string;
   search?: string;
+  scanPath?: string;
 } = {}) {
   return db.fileCheck.updateMany({
     where: {
@@ -909,6 +920,8 @@ export async function markAllFilesRecheck(opts: {
       ...(opts.status ? { status: opts.status } : {}),
       ...(opts.mediaDir ? { mediaDir: opts.mediaDir } : {}),
       ...(opts.search ? { filePath: { contains: opts.search } } : {}),
+      ...(opts.scanPath ? { filePath: { startsWith: `${opts.scanPath}/`, ...(opts.search ? { contains: opts.search } : {}) } } : {}),
+      ...(opts.scanPath ? { NOT: [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }] } : {}),
     },
     data: { status: "pending" },
   });
@@ -918,13 +931,41 @@ export async function deleteFileCheckRow(id: number) {
   return db.fileCheck.delete({ where: { id } });
 }
 
+/** Clear only saved BL Finder result rows while the worker is disabled and idle. */
+export async function clearAllBlFinderResults(): Promise<{ cleared: number } | { refused: string }> {
+  return db.$transaction(async (tx) => {
+    const configRow = await tx.setting.findUnique({ where: { key: BLFINDER_CONFIG_KEY } });
+    let config: Partial<BlFinderConfig> = {};
+    try {
+      config = configRow?.value ? JSON.parse(configRow.value) as Partial<BlFinderConfig> : {};
+    } catch {
+      return { refused: "BL Finder config is unavailable" };
+    }
+    if (config.enabled !== false) return { refused: "Disable BL Finder before clearing results" };
+
+    const statusRow = await tx.setting.findUnique({ where: { key: BLFINDER_STATUS_KEY } });
+    try {
+      const status = statusRow?.value ? JSON.parse(statusRow.value) as Partial<BlFinderStatus> : {};
+      if (status.running === true) return { refused: "BL Finder is running" };
+    } catch {
+      return { refused: "BL Finder status is unavailable" };
+    }
+    if (await tx.fileCheck.count({ where: { status: "checking" } }) > 0) return { refused: "BL Finder has checks in progress" };
+
+    const result = await tx.fileCheck.deleteMany();
+    return { cleared: result.count };
+  });
+}
+
 /**
  * List all non-ignored broken rows, optionally filtered by mediaDir.
  * Used by the delete-all bulk operation.
  */
-export async function listBrokenFileChecks(opts: { mediaDir?: string } = {}) {
+export async function listBrokenFileChecks(opts: { mediaDir?: string; scanPath?: string } = {}) {
   const where: Record<string, unknown> = { status: "broken", isIgnored: false };
   if (opts.mediaDir) where.mediaDir = opts.mediaDir;
+  if (opts.scanPath) where.filePath = { startsWith: `${opts.scanPath}/` };
+  if (opts.scanPath) where.NOT = [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }];
   return db.fileCheck.findMany({ where });
 }
 
@@ -950,6 +991,7 @@ export interface BlFinderConfig {
   recheckAgeDays: number;
   discoverIntervalSec: number;
   mediaDirs: string[];
+  scanPath: string;
 }
 
 export const DEFAULT_BLFINDER_CONFIG: BlFinderConfig = {
@@ -962,28 +1004,39 @@ export const DEFAULT_BLFINDER_CONFIG: BlFinderConfig = {
   discoverIntervalSec: 30 * 60,
   /** Hardcoded to special only. */
   mediaDirs: ["special"],
+  scanPath: "/mnt/zurg/special",
 };
 
 export async function getBlFinderConfig(): Promise<BlFinderConfig> {
   const row = await db.setting.findUnique({ where: { key: BLFINDER_CONFIG_KEY } });
-  if (!row?.value) return { ...DEFAULT_BLFINDER_CONFIG };
+  if (!row) return { ...DEFAULT_BLFINDER_CONFIG, scanPath: getRuntimeConfig().specialMediaPath };
   try {
-    const parsed = JSON.parse(row.value) as Partial<BlFinderConfig>;
-    return { ...DEFAULT_BLFINDER_CONFIG, ...parsed };
+    const parsed = JSON.parse(row.value ?? "") as Partial<BlFinderConfig>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid BL Finder config");
+    return { ...DEFAULT_BLFINDER_CONFIG, scanPath: getRuntimeConfig().specialMediaPath, ...parsed };
   } catch {
-    return { ...DEFAULT_BLFINDER_CONFIG };
+    return { ...DEFAULT_BLFINDER_CONFIG, scanPath: "" };
   }
 }
 
 export async function setBlFinderConfig(config: Partial<BlFinderConfig>): Promise<BlFinderConfig> {
-  const current = await getBlFinderConfig();
-  const merged: BlFinderConfig = { ...current, ...config };
-  await db.setting.upsert({
-    where: { key: BLFINDER_CONFIG_KEY },
-    update: { value: JSON.stringify(merged) },
-    create: { key: BLFINDER_CONFIG_KEY, value: JSON.stringify(merged) },
+  return db.$transaction(async (tx) => {
+    const row = await tx.setting.findUnique({ where: { key: BLFINDER_CONFIG_KEY } });
+    const defaults = { ...DEFAULT_BLFINDER_CONFIG, scanPath: getRuntimeConfig().specialMediaPath };
+    let current = defaults;
+    if (row) {
+      const stored = JSON.parse(row.value ?? "") as Partial<BlFinderConfig>;
+      if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("Stored BL Finder config is invalid");
+      current = { ...defaults, ...stored };
+    }
+    const merged: BlFinderConfig = { ...current, ...config };
+    await tx.setting.upsert({
+      where: { key: BLFINDER_CONFIG_KEY },
+      update: { value: JSON.stringify(merged) },
+      create: { key: BLFINDER_CONFIG_KEY, value: JSON.stringify(merged) },
+    });
+    return merged;
   });
-  return merged;
 }
 
 // ── PVE thresholds (settings table) ─────────────────────────────────

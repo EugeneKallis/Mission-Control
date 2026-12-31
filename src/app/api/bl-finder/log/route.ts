@@ -3,8 +3,11 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getBlFinderLog } from "@/lib/db/queries";
+import { requireBlFinderRequest } from "@/lib/bl-finder-security";
 
 export async function GET(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   const n = Math.min(
     parseInt(request.nextUrl.searchParams.get("n") ?? "100", 10) || 100,
     500,

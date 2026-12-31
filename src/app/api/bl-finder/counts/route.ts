@@ -15,6 +15,8 @@
  */
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
+import { getBlFinderConfig } from "@/lib/db/queries";
 
 const KNOWN_STATUSES = ["broken", "ok", "pending", "checking"] as const;
 type Status = (typeof KNOWN_STATUSES)[number];
@@ -27,10 +29,13 @@ export interface BlFinderCounts {
   total: number;
 }
 
-export async function GET(): Promise<NextResponse<BlFinderCounts>> {
+export async function GET(request: Request): Promise<NextResponse<BlFinderCounts> | Response> {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
+  const scanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath);
   const grouped = await db.fileCheck.groupBy({
     by: ["status"],
-    where: { isIgnored: false },
+    where: { isIgnored: false, filePath: { startsWith: `${scanPath}/` }, NOT: [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }] },
     _count: { _all: true },
   });
 

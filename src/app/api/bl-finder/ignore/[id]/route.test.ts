@@ -13,6 +13,8 @@ import {
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
+import * as blFinderSecurity from "@/lib/bl-finder-security";
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true }));
 
 let testDB: TestDB;
 
@@ -36,7 +38,7 @@ async function loadRoute() {
 async function callIgnore(id: number | string) {
   const { POST } = await loadRoute();
   return POST(
-    new NextRequest(`http://localhost/api/bl-finder/ignore/${id}`, { method: "POST" }),
+    new NextRequest(`http://localhost/api/bl-finder/ignore/${id}`, { method: "POST", headers: { } }),
     { params: Promise.resolve({ id: String(id) }) },
   );
 }

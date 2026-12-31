@@ -20,25 +20,30 @@ import { join } from "path";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
+import * as blFinderSecurity from "@/lib/bl-finder-security";
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 let tmpDir: string;
+let previousSpecialPath: string | undefined;
 let mockProbeResult: {
   ok: boolean;
   packets: number;
   error?: string;
   elapsedMs: number;
 };
+let afterProbe: (() => Promise<void>) | null = null;
 
 beforeAll(async () => {
   testDB = await makeTestDB();
   mock.module("@/lib/db", () => ({ db: testDB.db }));
   mock.module("@/lib/broken-link", () => ({
-    probeFileReadable: async () => mockProbeResult,
+    probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
 });
 
 beforeEach(() => {
+  afterProbe = null;
   mockProbeResult = {
     ok: false,
     packets: 0,
@@ -50,10 +55,14 @@ beforeEach(() => {
 beforeEach(async () => {
   await testDB.db.fileCheck.deleteMany();
   tmpDir = await mkdtemp(join(tmpdir(), "blf-delete-"));
+  previousSpecialPath = process.env.SPECIAL_MEDIA_PATH;
+  process.env.SPECIAL_MEDIA_PATH = tmpDir;
 });
 
 afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true });
+  if (previousSpecialPath === undefined) delete process.env.SPECIAL_MEDIA_PATH;
+  else process.env.SPECIAL_MEDIA_PATH = previousSpecialPath;
 });
 
 async function loadRoute() {
@@ -73,7 +82,7 @@ async function seed(p: { filePath: string; status?: string }) {
 function callDelete(id: number | string) {
   return loadRoute().then(({ POST }) =>
     POST(
-      new NextRequest(`http://localhost/api/bl-finder/delete/${id}`, { method: "POST" }),
+      new NextRequest(`http://localhost/api/bl-finder/delete/${id}`, { method: "POST", headers: { } }),
       { params: Promise.resolve({ id: String(id) }) },
     ),
   );
@@ -124,6 +133,17 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     // The row is gone too.
     const remaining = await testDB.db.fileCheck.findUnique({ where: { id: row.id } });
     expect(remaining).toBeNull();
+  });
+
+  test("refuses unlink if the symlink was replaced during the probe", async () => {
+    const linkPath = join(tmpDir, "replaced.mkv");
+    const target = join(tmpDir, "missing-target");
+    await symlink(target, linkPath);
+    const row = await seed({ filePath: linkPath });
+    afterProbe = async () => { await rm(linkPath); await writeFile(linkPath, "regular replacement"); };
+    const res = await callDelete(row.id);
+    expect(status(res)).toBe(409);
+    expect((await lstat(linkPath)).isFile()).toBe(true);
   });
 
   test("refuses to delete if the symlink target is playable (recovered)", async () => {

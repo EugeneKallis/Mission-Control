@@ -13,6 +13,8 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { jsonBody, jsonRequest, status } from "@/test-utils/route-helpers";
+import * as blFinderSecurity from "@/lib/bl-finder-security";
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 
@@ -49,8 +51,8 @@ async function seed(p: { filePath: string; status?: string; mediaDir?: string })
 
 describe("POST /api/bl-finder/recheck (bulk)", () => {
   test("marks all non-ignored rows back to pending", async () => {
-    await seed({ filePath: "/m/a.mkv" });
-    await seed({ filePath: "/m/b.mkv" });
+    await seed({ filePath: "/mnt/zurg/special/a.mkv" });
+    await seed({ filePath: "/mnt/zurg/special/b.mkv" });
     const { POST } = await loadRoute();
     const res = await POST(jsonRequest("/api/bl-finder/recheck", {}, "POST"));
     expect(status(res)).toBe(200);
@@ -63,25 +65,25 @@ describe("POST /api/bl-finder/recheck (bulk)", () => {
   });
 
   test("filters by mediaDir when provided", async () => {
-    await seed({ filePath: "/m/a.mkv", mediaDir: "movies" });
-    await seed({ filePath: "/m/b.mkv", mediaDir: "special" });
+    await seed({ filePath: "/mnt/zurg/special/a.mkv", mediaDir: "movies" });
+    await seed({ filePath: "/mnt/zurg/special/b.mkv", mediaDir: "special" });
     const { POST } = await loadRoute();
     const res = await POST(
       jsonRequest("/api/bl-finder/recheck", { mediaDir: "movies" }, "POST"),
     );
     const body = (await jsonBody(res)) as { updated: number };
     expect(body.updated).toBe(1);
-    const movies = await testDB.db.fileCheck.findFirstOrThrow({ where: { filePath: "/m/a.mkv" } });
-    const special = await testDB.db.fileCheck.findFirstOrThrow({ where: { filePath: "/m/b.mkv" } });
+    const movies = await testDB.db.fileCheck.findFirstOrThrow({ where: { filePath: "/mnt/zurg/special/a.mkv" } });
+    const special = await testDB.db.fileCheck.findFirstOrThrow({ where: { filePath: "/mnt/zurg/special/b.mkv" } });
     expect(movies.status).toBe("pending");
     expect(special.status).toBe("ok");
   });
 
   test("filters by status, mediaDir, and search when provided", async () => {
-    await seed({ filePath: "/m/movies/target.mkv", status: "broken", mediaDir: "movies" });
-    await seed({ filePath: "/m/special/target.mkv", status: "broken", mediaDir: "special" });
-    await seed({ filePath: "/m/movies/target-ok.mkv", status: "ok", mediaDir: "movies" });
-    await seed({ filePath: "/m/movies/other.mkv", status: "broken", mediaDir: "movies" });
+    await seed({ filePath: "/mnt/zurg/special/movies/target.mkv", status: "broken", mediaDir: "movies" });
+    await seed({ filePath: "/mnt/zurg/special/special/target.mkv", status: "broken", mediaDir: "special" });
+    await seed({ filePath: "/mnt/zurg/special/movies/target-ok.mkv", status: "ok", mediaDir: "movies" });
+    await seed({ filePath: "/mnt/zurg/special/movies/other.mkv", status: "broken", mediaDir: "movies" });
     const { POST } = await loadRoute();
     const res = await POST(jsonRequest("/api/bl-finder/recheck", {
       status: "broken",
@@ -96,16 +98,28 @@ describe("POST /api/bl-finder/recheck (bulk)", () => {
   });
 
   test("ignores ignored rows", async () => {
-    await seed({ filePath: "/m/a.mkv" });
-    await seed({ filePath: "/m/b.mkv" });
+    await seed({ filePath: "/mnt/zurg/special/a.mkv" });
+    await seed({ filePath: "/mnt/zurg/special/b.mkv" });
     await testDB.db.fileCheck.update({
-      where: { filePath: "/m/b.mkv" },
+      where: { filePath: "/mnt/zurg/special/b.mkv" },
       data: { isIgnored: true },
     });
     const { POST } = await loadRoute();
     const res = await POST(jsonRequest("/api/bl-finder/recheck", {}, "POST"));
     const body = (await jsonBody(res)) as { updated: number };
     expect(body.updated).toBe(1);
+  });
+
+  test("bulk recheck does not mark rows outside the scan root or traversal paths", async () => {
+    await seed({ filePath: "/mnt/zurg/special/good.mkv", status: "broken" });
+    await seed({ filePath: "/mnt/zurg/other/outside.mkv", status: "broken" });
+    await seed({ filePath: "/mnt/zurg/special/../escape.mkv", status: "broken" });
+    const { POST } = await loadRoute();
+    const res = await POST(jsonRequest("/api/bl-finder/recheck", {}, "POST"));
+    expect(status(res)).toBe(200);
+    expect((await jsonBody(res) as { updated: number }).updated).toBe(1);
+    expect((await testDB.db.fileCheck.findUniqueOrThrow({ where: { filePath: "/mnt/zurg/other/outside.mkv" } })).status).toBe("broken");
+    expect((await testDB.db.fileCheck.findUniqueOrThrow({ where: { filePath: "/mnt/zurg/special/../escape.mkv" } })).status).toBe("broken");
   });
 
   test("returns 400 on invalid JSON", async () => {
@@ -128,7 +142,7 @@ describe("POST /api/bl-finder/recheck/[id]", () => {
     const res = await POST(
       new (await import("next/server")).NextRequest(
         "http://localhost/api/bl-finder/recheck/abc",
-        { method: "POST" },
+        { method: "POST", headers: { } },
       ),
       { params: Promise.resolve({ id: "abc" }) },
     );
@@ -140,7 +154,7 @@ describe("POST /api/bl-finder/recheck/[id]", () => {
     const res = await POST(
       new (await import("next/server")).NextRequest(
         "http://localhost/api/bl-finder/recheck/999",
-        { method: "POST" },
+        { method: "POST", headers: { } },
       ),
       { params: Promise.resolve({ id: "999" }) },
     );
@@ -148,7 +162,7 @@ describe("POST /api/bl-finder/recheck/[id]", () => {
   });
 
   test("rechecks the row inline and updates the DB (using mocked probe)", async () => {
-    const row = await seed({ filePath: "/m/a.mkv", status: "ok" });
+    const row = await seed({ filePath: "/mnt/zurg/special/a.mkv", status: "ok" });
 
     // Mock the probe to return ok=true. We do this by mocking
     // @/lib/broken-link — the test must run before the [id] route loads.
@@ -169,7 +183,7 @@ describe("POST /api/bl-finder/recheck/[id]", () => {
     const res = await POST(
       new (await import("next/server")).NextRequest(
         `http://localhost/api/bl-finder/recheck/${row.id}`,
-        { method: "POST" },
+        { method: "POST", headers: { } },
       ),
       { params: Promise.resolve({ id: String(row.id) }) },
     );

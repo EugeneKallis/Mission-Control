@@ -12,6 +12,7 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { jsonBody, status } from "@/test-utils/route-helpers";
+mock.module("@/lib/bl-finder-security", () => ({ requireBlFinderRequest: async () => null, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 
@@ -36,17 +37,17 @@ async function loadRoute() {
 describe("POST /api/bl-finder/trigger-scan", () => {
   test("marks all non-ignored rows pending and reports the count", async () => {
     await testDB.db.fileCheck.create({
-      data: { filePath: "/m/a.mkv", status: "ok", mediaDir: "special" },
+      data: { filePath: "/mnt/zurg/special/a.mkv", status: "ok", mediaDir: "special" },
     });
     await testDB.db.fileCheck.create({
-      data: { filePath: "/m/b.mkv", status: "broken", mediaDir: "special" },
+      data: { filePath: "/mnt/zurg/special/b.mkv", status: "broken", mediaDir: "special" },
     });
 
     const { POST } = await loadRoute();
     const res = await POST(
       new (await import("next/server")).NextRequest(
         "http://localhost/api/bl-finder/trigger-scan",
-        { method: "POST" },
+        { method: "POST", headers: { } },
       ),
     );
     expect(status(res)).toBe(200);
@@ -75,7 +76,7 @@ describe("POST /api/bl-finder/trigger-scan", () => {
     await POST(
       new (await import("next/server")).NextRequest(
         "http://localhost/api/bl-finder/trigger-scan",
-        { method: "POST" },
+        { method: "POST", headers: { } },
       ),
     );
     const row = await testDB.db.setting.findUniqueOrThrow({
@@ -83,5 +84,16 @@ describe("POST /api/bl-finder/trigger-scan", () => {
     });
     const body = JSON.parse(row.value!);
     expect(body.lastPassAt).toBeNull();
+  });
+
+  test("trigger only resets canonical rows in the active scan root", async () => {
+    await testDB.db.fileCheck.createMany({ data: [
+      { filePath: "/mnt/zurg/special/good.mkv", status: "broken", mediaDir: "special" },
+      { filePath: "/mnt/zurg/other/outside.mkv", status: "broken", mediaDir: "special" },
+      { filePath: "/mnt/zurg/special/../escape.mkv", status: "broken", mediaDir: "special" },
+    ] });
+    const { POST } = await loadRoute();
+    const res = await POST(new (await import("next/server")).NextRequest("http://localhost/api/bl-finder/trigger-scan", { method: "POST", headers: { } }));
+    expect((await jsonBody(res) as { updated: number }).updated).toBe(1);
   });
 });

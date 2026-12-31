@@ -12,6 +12,7 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { getRequest, jsonBody, status } from "@/test-utils/route-helpers";
+mock.module("@/lib/bl-finder-security", () => ({ requireBlFinderRequest: async () => null }));
 
 let testDB: TestDB;
 

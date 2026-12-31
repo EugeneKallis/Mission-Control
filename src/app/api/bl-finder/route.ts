@@ -12,12 +12,16 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
+import { getBlFinderConfig } from "@/lib/db/queries";
 import {
   countFileChecks,
   listFileChecks,
 } from "@/lib/db/queries";
 
 export async function GET(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   const params = request.nextUrl.searchParams;
   const status = params.get("status") ?? undefined;
   const mediaDir = params.get("mediaDir") ?? undefined;
@@ -26,15 +30,16 @@ export async function GET(request: NextRequest) {
   const offset = parseInt(params.get("offset") ?? "0", 10) || 0;
 
   try {
+    const scanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath);
     const [rows, total, counts] = await Promise.all([
-      listFileChecks({ status, mediaDir, search, limit, offset }),
-      countFileChecks({ status, mediaDir, search }),
+      listFileChecks({ status, mediaDir, search, limit, offset, scanPath }),
+      countFileChecks({ status, mediaDir, search, scanPath }),
       // Aggregate counts per status for the page header (all rows, no
       // filter). We do this with a single groupBy so the page can show
       // "5 broken / 120 ok / 30 pending" without 4 separate count calls.
       db.fileCheck.groupBy({
         by: ["status"],
-        where: { isIgnored: false },
+        where: { isIgnored: false, filePath: { startsWith: `${scanPath}/` }, NOT: [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }] },
         _count: { _all: true },
       }),
     ]);

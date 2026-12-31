@@ -24,6 +24,7 @@ import { lstat, readdir, readlink, stat } from "fs/promises";
 import { join, sep } from "path";
 import { getConfig } from "@/lib/config";
 import { pMap } from "@/lib/p-map";
+import { isAuthorizedBlFinderDirectory, isAuthorizedBlFinderFile } from "@/lib/bl-finder-security";
 
 // ── Constants ─────────────────────────────────────────────────────────────
 
@@ -198,6 +199,9 @@ export async function discoverFiles(opts?: {
   mediaDirs?: string[];
   concurrency?: number;
   delayMs?: number;
+  fixtureMountInfo?: string;
+  fixtureMountRoot?: string;
+  isPathCurrent?: () => Promise<boolean>;
 }): Promise<FileCheckSeed[]> {
   const cfg = getConfig();
   const basePath = (opts?.basePath ?? cfg.mediaBasePath).replace(/\/+$/, "");
@@ -209,12 +213,13 @@ export async function discoverFiles(opts?: {
   for (const dir of mediaDirs) {
     const root = join(basePath, dir);
     try {
-      await stat(root);
+      const rootInfo = await lstat(root);
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) continue;
     } catch {
       // Directory doesn't exist (common on dev machines) — skip.
       continue;
     }
-    await walkForMedia(root, dir, seeds, concurrency, delayMs);
+    await walkForMedia(root, dir, root, seeds, concurrency, delayMs, opts?.fixtureMountInfo, opts?.fixtureMountRoot, opts?.isPathCurrent);
   }
   return seeds;
 }
@@ -222,10 +227,16 @@ export async function discoverFiles(opts?: {
 async function walkForMedia(
   absDir: string,
   mediaDir: string,
+  scanRoot: string,
   out: FileCheckSeed[],
   concurrency: number,
   delayMs: number,
+  fixtureMountInfo?: string,
+  fixtureMountRoot?: string,
+  isPathCurrent?: () => Promise<boolean>,
 ): Promise<void> {
+  if (isPathCurrent && !(await isPathCurrent())) return;
+  if (!(await isAuthorizedBlFinderDirectory(absDir, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
   let entries: import("fs").Dirent[];
   try {
     entries = await readdir(absDir, { withFileTypes: true });
@@ -237,9 +248,11 @@ async function walkForMedia(
   // recurses serially. This is shallow enough to keep memory pressure low
   // while still parallelising the readdir calls.
   await pMap(entries, async (e) => {
+    if (isPathCurrent && !(await isPathCurrent())) return;
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
     const full = join(absDir, e.name);
     if (e.isSymbolicLink()) {
+      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
       let target: string;
       try {
         target = await readlink(full);
@@ -247,10 +260,9 @@ async function walkForMedia(
         return; // Can't even read the symlink; skip.
       }
       if (!isMedia(target)) return; // Not media; we only care about media symlinks.
-
       let size: number | null = null;
       try {
-        const st = await stat(target);
+        const st = await stat(full);
         if (st.isFile()) size = st.size;
       } catch {
         // Broken symlink — size is unknown, but we still want to record
@@ -263,9 +275,10 @@ async function walkForMedia(
         fileSize: size,
       });
     } else if (e.isFile() && isMedia(e.name)) {
+      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
       out.push({ filePath: toPosix(full), mediaDir, fileSize: (await stat(full)).size });
     } else if (e.isDirectory()) {
-      await walkForMedia(full, mediaDir, out, concurrency, delayMs);
+      await walkForMedia(full, mediaDir, scanRoot, out, concurrency, delayMs, fixtureMountInfo, fixtureMountRoot, isPathCurrent);
     }
   }, concurrency);
 }

@@ -30,8 +30,7 @@
  */
 
 import { discoverFiles, probeFileReadable } from "@/lib/broken-link";
-import { getConfig } from "@/lib/config";
-import { basename, dirname } from "path";
+import { isAuthorizedBlFinderFile, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 import { checkMediaDependencies } from "@/lib/media-dependency-breaker";
 import {
   getBlFinderConfig,
@@ -42,11 +41,13 @@ import {
   setFileCheckResult,
   upsertFileCheck,
   markFileChecking,
+  markFileRecheck,
   logBlFinder,
   type BlFinderConfig,
 } from "@/lib/db/queries";
 import { parseArgs } from "../../scripts/_lib/cli";
 import { banner, info, warn } from "../../scripts/_lib/log";
+import { basename, dirname } from "node:path";
 
 const DEFAULT_INTERVAL_S = 60;
 const DEFAULT_BATCH_SIZE = 5;
@@ -88,6 +89,7 @@ export async function main() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   let lastDiscoverAt = 0;
+  let lastDiscoverPath = "";
 
   if (args.once) {
     const result = await pollOnce({
@@ -132,7 +134,7 @@ export async function main() {
       }
     } catch { /* ignore */ }
 
-    const isDiscoverTime = forceWake || (Date.now() - lastDiscoverAt > effective.discoverIntervalSec * 1000);
+    const isDiscoverTime = forceWake || effective.scanPath !== lastDiscoverPath || (Date.now() - lastDiscoverAt > effective.discoverIntervalSec * 1000);
 
     try {
       const result = await pollOnce({
@@ -147,7 +149,8 @@ export async function main() {
         scanOnly: args["scan-only"],
         checkOnly: args["check-only"],
       });
-      if (result.discovered > 0) lastDiscoverAt = Date.now();
+      if (isDiscoverTime) lastDiscoverAt = Date.now();
+      lastDiscoverPath = effective.scanPath;
     } catch (err) {
       warn(`Pass failed: ${(err as Error).message}`);
     }
@@ -183,7 +186,21 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
   // config is re-read here (not from opts) so the UI toggle takes effect
   // within one tick interval.
   const liveConfig = await getBlFinderConfig().catch(() => null);
-  if (liveConfig && !liveConfig.enabled) {
+  if (!liveConfig) {
+    result.error = "BL Finder config unavailable";
+    await setBlFinderStatus({ running: false, error: result.error }).catch(() => {});
+    return result;
+  }
+  if (!liveConfig.enabled) {
+    return result;
+  }
+
+  let scanPath: string;
+  try {
+    scanPath = await validateCurrentBlFinderPath(liveConfig.scanPath);
+  } catch (err) {
+    result.error = `Invalid scan path: ${(err as Error).message}`;
+    await setBlFinderStatus({ running: false, error: result.error }).catch(() => {});
     return result;
   }
 
@@ -198,15 +215,21 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
   await setBlFinderStatus({ running: true, error: null });
 
   try {
+    const pathIsCurrent = async () => {
+      const current = await getBlFinderConfig().catch(() => null);
+      return !!current?.enabled && current.scanPath === liveConfig.scanPath;
+    };
     // 1. Discovery (unless --check-only)
     if (!opts.checkOnly && opts.forceDiscover) {
       try {
-        const cfg = getConfig();
         const seeds = await discoverFiles({
-          basePath: dirname(cfg.specialMediaPath),
-          mediaDirs: [basename(cfg.specialMediaPath)],
+          basePath: dirname(scanPath),
+          mediaDirs: [basename(scanPath)],
+          isPathCurrent: pathIsCurrent,
         });
+        if (!(await pathIsCurrent())) return result;
         for (const s of seeds) {
+          if (!(await pathIsCurrent())) return result;
           await upsertFileCheck({ filePath: s.filePath, mediaDir: s.mediaDir, fileSize: s.fileSize });
         }
         result.discovered = seeds.length;
@@ -223,15 +246,19 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
       return result;
     }
 
+    if (!(await pathIsCurrent())) return result;
+
     // 2. Reset stuck `checking` rows.
     const graceMs = opts.timeoutSec * 1000 + 30_000;
-    await resetStaleChecking(graceMs).catch((err) => {
+    if (!(await pathIsCurrent())) return result;
+    await resetStaleChecking(graceMs, scanPath).catch((err) => {
       warn(`resetStaleChecking failed: ${(err as Error).message}`);
       void logBlFinder("warn", `resetStaleChecking failed: ${(err as Error).message}`);
     });
 
     // 3. Pick + probe a batch.
-    const due = await pickFilesDueForCheck(opts.batchSize, opts.recheckAgeDays);
+    if (!(await pathIsCurrent())) return result;
+    const due = await pickFilesDueForCheck(opts.batchSize, opts.recheckAgeDays, scanPath);
     if (due.length === 0) {
       return result;
     }
@@ -241,14 +268,6 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
     // Mark all as checking first. If the worker dies between the mark
     // and the result write, resetStaleChecking flips them back to
     // `pending` on the next pass.
-    await Promise.all(
-      due.map((d) =>
-        markFileChecking(d.id).catch((err) => {
-          warn(`markFileChecking(${d.id}) failed: ${(err as Error).message}`);
-        }),
-      ),
-    );
-
     // 4. Probe with bounded concurrency + inter-file delay.
     const queue = [...due];
     const workers = Array.from(
@@ -260,7 +279,20 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
           // Inter-file delay to spread I/O. Bounded by concurrency
           // anyway, but the extra spacing is gentler on webdav.
           await sleep(INTER_FILE_DELAY_MS);
+          const latestConfig = await getBlFinderConfig().catch(() => null);
+          if (!latestConfig?.enabled || latestConfig.scanPath !== scanPath || !(await isAuthorizedBlFinderFile(next.filePath, scanPath))) continue;
+          try { await markFileChecking(next.id); } catch { continue; }
+          const beforeProbeConfig = await getBlFinderConfig().catch(() => null);
+          if (!beforeProbeConfig?.enabled || beforeProbeConfig.scanPath !== scanPath || !(await isAuthorizedBlFinderFile(next.filePath, scanPath))) {
+            await markFileRecheck(next.id).catch(() => {});
+            continue;
+          }
           const probe = await probeFileReadable(next.filePath, opts.timeoutSec);
+          const afterProbeConfig = await getBlFinderConfig().catch(() => null);
+          if (!afterProbeConfig?.enabled || afterProbeConfig.scanPath !== scanPath || !(await isAuthorizedBlFinderFile(next.filePath, scanPath))) {
+            await markFileRecheck(next.id).catch(() => {});
+            continue;
+          }
           try {
             await setFileCheckResult(next.id, {
               ok: probe.ok,

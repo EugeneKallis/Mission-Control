@@ -20,12 +20,11 @@
  * why.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { lstat, rm } from "fs/promises";
-import {
-  deleteFileCheckRow,
-  listBrokenFileChecks,
-} from "@/lib/db/queries";
+import { lstat, readlink, rm } from "fs/promises";
+import { deleteFileCheckRow, getBlFinderConfig, listBrokenFileChecks } from "@/lib/db/queries";
 import { probeFileReadable } from "@/lib/broken-link";
+import { isAuthorizedBlFinderFile, requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
+import { getConfig } from "@/lib/config";
 
 interface DeleteResult {
   id: number;
@@ -35,14 +34,20 @@ interface DeleteResult {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   const body = (await request.json().catch(() => ({}))) as {
     mediaDir?: string;
   };
   const mediaDir = body.mediaDir || undefined;
+  let activeScanPath: string;
+  try { activeScanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath); }
+  catch { return NextResponse.json({ error: "Invalid active scan path" }, { status: 409 }); }
+  const trustedDeleteRoot = getConfig().specialMediaPath;
 
   let rows;
   try {
-    rows = await listBrokenFileChecks({ mediaDir });
+    rows = await listBrokenFileChecks({ mediaDir, scanPath: activeScanPath });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to query broken files: ${(err as Error).message}` },
@@ -55,15 +60,25 @@ export async function POST(request: NextRequest) {
   }
 
   const results: DeleteResult[] = [];
+  const deleteIdentities = new Map<number, { dev: number; ino: number; target: string }>();
 
   for (const row of rows) {
     // ── Safety checks (same as individual delete) ────────────
     try {
+      if (!(await isAuthorizedBlFinderFile(row.filePath, activeScanPath)) || !(await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot))) {
+        results.push({ id: row.id, filePath: row.filePath, deleted: false, error: "Outside trusted delete authorization" });
+        continue;
+      }
       const st = await lstat(row.filePath);
       if (!st.isSymbolicLink()) {
         const msg = "Not a symlink — refusing to delete";
         console.error(`[bl-finder:delete-all] row ${row.id} ${row.filePath}: ${msg}`);
         results.push({ id: row.id, filePath: row.filePath, deleted: false, error: msg });
+        continue;
+      }
+      const identity = { dev: st.dev, ino: st.ino, target: await readlink(row.filePath) };
+      if (!(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity))) {
+        results.push({ id: row.id, filePath: row.filePath, deleted: false, error: "Path authorization changed; refusing to probe" });
         continue;
       }
 
@@ -77,6 +92,12 @@ export async function POST(request: NextRequest) {
         results.push({ id: row.id, filePath: row.filePath, deleted: false, error: msg });
         continue;
       }
+      if (!(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity))) {
+        results.push({ id: row.id, filePath: row.filePath, deleted: false, error: "Path authorization changed; refusing to delete" });
+        continue;
+      }
+      // Store the identity for one last check directly before unlink.
+      deleteIdentities.set(row.id, identity);
     } catch (err) {
       const msg = `Safety check failed: ${(err as Error).message}`;
       console.error(`[bl-finder:delete-all] row ${row.id} ${row.filePath}: ${msg}`);
@@ -86,6 +107,11 @@ export async function POST(request: NextRequest) {
 
     // ── Delete the symlink and the row ───────────────────────
     try {
+      const identity = deleteIdentities.get(row.id);
+      if (!identity || !(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity))) {
+        results.push({ id: row.id, filePath: row.filePath, deleted: false, error: "Path authorization changed; refusing to delete" });
+        continue;
+      }
       await rm(row.filePath, { force: true });
     } catch (err) {
       const msg = `Failed to remove symlink: ${(err as Error).message}`;
@@ -117,4 +143,13 @@ export async function POST(request: NextRequest) {
     total: rows.length,
     results,
   });
+}
+
+async function sameAuthorizedLink(path: string, scanPath: string, trustedRoot: string, identity: { dev: number; ino: number; target: string }): Promise<boolean> {
+  try {
+    if ((await getBlFinderConfig()).scanPath !== scanPath) return false;
+    const current = await lstat(path);
+    if (!current.isSymbolicLink() || current.dev !== identity.dev || current.ino !== identity.ino || await readlink(path) !== identity.target) return false;
+    return await isAuthorizedBlFinderFile(path, scanPath) && await isAuthorizedBlFinderFile(path, trustedRoot);
+  } catch { return false; }
 }

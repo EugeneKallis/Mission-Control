@@ -5,9 +5,12 @@
  * so it picks them up promptly. With no filters, recheck everything.
  */
 import { NextRequest, NextResponse } from "next/server";
-import { markAllFilesRecheck, setBlFinderStatus } from "@/lib/db/queries";
+import { getBlFinderConfig, markAllFilesRecheck, setBlFinderStatus } from "@/lib/db/queries";
+import { requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 
 export async function POST(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   let body: { status?: string; mediaDir?: string; search?: string } = {};
   try {
     const text = await request.text();
@@ -16,7 +19,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   try {
-    const result = await markAllFilesRecheck(body);
+    const scanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath);
+    const result = await markAllFilesRecheck({ ...body, scanPath });
     if (result.count > 0) {
       // Wake the long-running checker promptly instead of waiting for its
       // normal interval (usually 60s) before it notices the queued rows.

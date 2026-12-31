@@ -10,10 +10,14 @@ import {
   markAllFilesRecheck,
   setBlFinderStatus,
 } from "@/lib/db/queries";
+import { requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
+import { getBlFinderConfig } from "@/lib/db/queries";
 
-export async function POST(_request: NextRequest) {
+export async function POST(request: NextRequest) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   try {
-    const result = await markAllFilesRecheck();
+    const result = await markAllFilesRecheck({ scanPath: await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath) });
     await setBlFinderStatus({
       lastPassAt: null,
       // Signal the worker to wake up and discover immediately on its next tick.

@@ -12,6 +12,11 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { getRequest, jsonBody, jsonRequest, status } from "@/test-utils/route-helpers";
+let pathValidationFails = false;
+mock.module("@/lib/bl-finder-security", () => ({
+  requireBlFinderRequest: async () => null,
+  validateCurrentBlFinderPath: async (path: string) => { if (pathValidationFails) throw new Error("mount unavailable"); return path; },
+}));
 
 let testDB: TestDB;
 
@@ -25,6 +30,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  pathValidationFails = false;
   await testDB.db.setting.deleteMany();
 });
 
@@ -44,6 +50,15 @@ describe("GET /api/bl-finder/config", () => {
     expect(body.config.intervalSec).toBe(60);
     expect(body.config.batchSize).toBe(5);
     expect(body.defaults.intervalSec).toBe(60);
+  });
+
+  test("returns editable config and unavailable path status during mount outage", async () => {
+    await testDB.db.setting.create({ data: { key: "blfinder_config", value: JSON.stringify({ enabled: true, intervalSec: 60, batchSize: 5, concurrency: 2, timeoutSec: 30, recheckAgeDays: 7, discoverIntervalSec: 1800, mediaDirs: ["special"], scanPath: "/mnt/zurg/special" }) } });
+    pathValidationFails = true;
+    const { GET } = await loadRoute();
+    const res = await GET(getRequest("/api/bl-finder/config"));
+    expect(status(res)).toBe(200);
+    expect(await jsonBody(res)).toMatchObject({ config: { scanPath: "/mnt/zurg/special" }, pathAvailability: { available: false } });
   });
 });
 
@@ -131,5 +146,17 @@ describe("PUT /api/bl-finder/config", () => {
     expect(workerStatus.processed).toBe(0);
     expect(workerStatus.ok).toBe(0);
     expect(workerStatus.broken).toBe(0);
+  });
+
+  test("a path-only update preserves the existing live settings", async () => {
+    await testDB.db.setting.create({ data: { key: "blfinder_config", value: JSON.stringify({ enabled: false, intervalSec: 73, batchSize: 9, concurrency: 4, timeoutSec: 22, recheckAgeDays: 3, discoverIntervalSec: 600, mediaDirs: ["special"], scanPath: "/mnt/zurg/special" }) } });
+    await testDB.db.setting.create({ data: { key: "blfinder_status", value: JSON.stringify({ running: false, setAt: 1, lastPassAt: 2, processed: 3, ok: 2, broken: 1, error: null, forceWakeAt: 4 }) } });
+    const { PUT } = await loadRoute();
+    const res = await PUT(jsonRequest("/api/bl-finder/config", { scanPath: "/mnt/zurg/special/archive" }, "PUT"));
+    expect(status(res)).toBe(200);
+    const body = (await jsonBody(res)) as { config: { enabled: boolean; intervalSec: number; batchSize: number; concurrency: number; scanPath: string } };
+    expect(body.config).toMatchObject({ enabled: false, intervalSec: 73, batchSize: 9, concurrency: 4, scanPath: "/mnt/zurg/special/archive" });
+    const statusRow = await testDB.db.setting.findUniqueOrThrow({ where: { key: "blfinder_status" } });
+    expect(JSON.parse(statusRow.value!)).toMatchObject({ lastPassAt: 2, processed: 3, forceWakeAt: 4 });
   });
 });

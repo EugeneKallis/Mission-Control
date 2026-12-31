@@ -11,11 +11,13 @@
  */
 import { NextRequest } from "next/server";
 
+const headersFor = (_url: string, headers: Record<string, string> = {}) => headers;
+
 /**
  * Build a NextRequest for GET.
  */
 export function getRequest(url: string = "/"): NextRequest {
-  return new NextRequest(`http://localhost${url}`);
+  return new NextRequest(`http://localhost${url}`, { headers: headersFor(url) });
 }
 
 /**
@@ -30,7 +32,7 @@ export function jsonRequest(
   // (no `null` for signal). Cast to satisfy both.
   const init = {
     method,
-    headers: { "content-type": "application/json" },
+    headers: headersFor(url, { "content-type": "application/json" }),
     body: JSON.stringify(body),
     // Bun's fetch needs duplex for streaming bodies.
     duplex: "half",
@@ -42,7 +44,7 @@ export function jsonRequest(
  * Build a NextRequest for DELETE.
  */
 export function deleteRequest(url: string): NextRequest {
-  return new NextRequest(`http://localhost${url}`, { method: "DELETE" });
+  return new NextRequest(`http://localhost${url}`, { method: "DELETE", headers: headersFor(url) });
 }
 
 /**

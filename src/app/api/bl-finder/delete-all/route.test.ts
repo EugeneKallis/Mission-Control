@@ -19,27 +19,36 @@ import { join } from "path";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
+import * as blFinderSecurity from "@/lib/bl-finder-security";
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 let tmpDir: string;
+let previousSpecialPath: string | undefined;
 let mockProbeResult: {
   ok: boolean;
   packets: number;
   error?: string;
   elapsedMs: number;
 };
+let afterProbe: (() => Promise<void>) | null = null;
 
 beforeAll(async () => {
   testDB = await makeTestDB();
   mock.module("@/lib/db", () => ({ db: testDB.db }));
   mock.module("@/lib/broken-link", () => ({
-    probeFileReadable: async () => mockProbeResult,
+    probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
 });
 
 beforeEach(async () => {
+  afterProbe = null;
   await testDB.db.fileCheck.deleteMany();
+  await testDB.db.setting.deleteMany();
   tmpDir = await mkdtemp(join(tmpdir(), "blf-delete-all-"));
+  previousSpecialPath = process.env.SPECIAL_MEDIA_PATH;
+  process.env.SPECIAL_MEDIA_PATH = tmpDir;
+  await testDB.db.setting.create({ data: { key: "blfinder_config", value: JSON.stringify({ scanPath: tmpDir }) } });
   mockProbeResult = {
     ok: false,
     packets: 0,
@@ -50,6 +59,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true });
+  if (previousSpecialPath === undefined) delete process.env.SPECIAL_MEDIA_PATH;
+  else process.env.SPECIAL_MEDIA_PATH = previousSpecialPath;
 });
 
 async function loadRoute() {
@@ -107,6 +118,17 @@ function callDeleteAll(body: Record<string, unknown> = {}) {
 }
 
 describe("POST /api/bl-finder/delete-all", () => {
+  test("refuses unlink if a broken symlink was replaced during the probe", async () => {
+    const linkPath = await createBrokenSymlink("replacement.mkv");
+    await seed({ filePath: linkPath });
+    afterProbe = async () => { await rm(linkPath); await writeFile(linkPath, "regular replacement"); };
+    const res = await callDeleteAll();
+    expect(status(res)).toBe(200);
+    const body = await jsonBody(res);
+    if (!body || typeof body !== "object" || !("deleted" in body)) throw new Error("Expected delete-all response with a deleted count");
+    expect(body.deleted).toBe(0);
+    expect((await lstat(linkPath)).isFile()).toBe(true);
+  });
   test("returns 0 deleted when no broken rows exist", async () => {
     const res = await callDeleteAll();
     expect(status(res)).toBe(200);

@@ -39,6 +39,10 @@ const brokenLinkMockState = {
 };
 
 mock.module("@/lib/broken-link", () => brokenLinkMockState);
+mock.module("@/lib/bl-finder-security", () => ({
+  validateCurrentBlFinderPath: async (path: string) => path,
+  isAuthorizedBlFinderFile: async () => true,
+}));
 mock.module("@/lib/media-dependency-breaker", () => ({
   checkMediaDependencies: (...args: unknown[]) => dependencyGuardMock(...args),
 }));
@@ -89,7 +93,7 @@ const defaultOpts = {
 async function seedRow(p: { filePath: string; status?: string; lastChecked?: Date | null }) {
   return testDB.db.fileCheck.create({
     data: {
-      filePath: p.filePath,
+      filePath: p.filePath.startsWith("/mnt/zurg/") ? p.filePath : `/mnt/zurg/special/${p.filePath.split("/").pop()}`,
       mediaDir: "special",
       status: p.status ?? "pending",
       lastChecked: p.lastChecked ?? null,
@@ -125,10 +129,22 @@ describe("pollOnce", () => {
     const { pollOnce } = await loadWorker();
     const result = await pollOnce({ ...defaultOpts, forceDiscover: true });
     expect(result.discovered).toBe(2);
+    expect(discoverFilesMock.mock.calls[0]?.[0]).toMatchObject({ basePath: "/mnt/zurg", mediaDirs: ["special"] });
     const rows = await testDB.db.fileCheck.findMany({ orderBy: { filePath: "asc" } });
     expect(rows).toHaveLength(2);
     expect(rows[0].filePath).toContain("a.mkv");
     expect(rows[1].filePath).toContain("b.mp4");
+  });
+
+  test("stops discovery results when config changes or is disabled mid-pass", async () => {
+    discoverFilesMock = mock(async () => {
+      await testDB.db.setting.create({ data: { key: "blfinder_config", value: JSON.stringify({ enabled: false, scanPath: "/mnt/zurg/special" }) } });
+      return [{ filePath: "/mnt/zurg/special/late.mkv", mediaDir: "special", fileSize: 100 }];
+    });
+    const { pollOnce } = await loadWorker();
+    const result = await pollOnce({ ...defaultOpts, forceDiscover: true, scanOnly: true });
+    expect(result.discovered).toBe(0);
+    expect(await testDB.db.fileCheck.findUnique({ where: { filePath: "/mnt/zurg/special/late.mkv" } })).toBeNull();
   });
 
   test("check: marks files checking → ok → updates lastChecked and counts", async () => {
@@ -174,13 +190,28 @@ describe("pollOnce", () => {
   test("skips ignored rows", async () => {
     await seedRow({ filePath: "/m/ignored.mkv" });
     await testDB.db.fileCheck.update({
-      where: { filePath: "/m/ignored.mkv" },
+      where: { filePath: "/mnt/zurg/special/ignored.mkv" },
       data: { isIgnored: true },
     });
     const { pollOnce } = await loadWorker();
     const result = await pollOnce(defaultOpts);
     expect(result.checked).toBe(0);
     expect(probeFileReadableMock.mock.calls).toHaveLength(0);
+  });
+
+  test("picks and resets only canonical paths under the active scan root", async () => {
+    await seedRow({ filePath: "/mnt/zurg/special/good.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/other/outside.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/../escape.mkv" });
+    const { pollOnce } = await loadWorker();
+    const result = await pollOnce(defaultOpts);
+    expect(result.checked).toBe(1);
+    expect(probeFileReadableMock.mock.calls).toHaveLength(1);
+    expect(probeFileReadableMock.mock.calls[0]?.[0]).toBe("/mnt/zurg/special/good.mkv");
+    const outside = await testDB.db.fileCheck.findUniqueOrThrow({ where: { filePath: "/mnt/zurg/other/outside.mkv" } });
+    const escape = await testDB.db.fileCheck.findUniqueOrThrow({ where: { filePath: "/mnt/zurg/special/../escape.mkv" } });
+    expect(outside.status).toBe("pending");
+    expect(escape.status).toBe("pending");
   });
 
   test("skips rows that are within the recheck-age window", async () => {

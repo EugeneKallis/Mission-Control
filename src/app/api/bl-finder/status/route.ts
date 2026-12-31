@@ -4,8 +4,11 @@
  */
 import { NextResponse } from "next/server";
 import { getBlFinderStatus } from "@/lib/db/queries";
+import { requireBlFinderRequest } from "@/lib/bl-finder-security";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await requireBlFinderRequest(request);
+  if (denied) return denied;
   try {
     const status = await getBlFinderStatus();
     return NextResponse.json(status);

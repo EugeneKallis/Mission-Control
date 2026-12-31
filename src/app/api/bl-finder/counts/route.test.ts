@@ -15,6 +15,10 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { getRequest, jsonBody, status } from "@/test-utils/route-helpers";
+mock.module("@/lib/bl-finder-security", () => ({
+  requireBlFinderRequest: async () => null,
+  validateCurrentBlFinderPath: async (path: string) => path,
+}));
 
 let testDB: TestDB;
 
@@ -57,7 +61,7 @@ async function seed(opts: {
 }) {
   return testDB.db.fileCheck.create({
     data: {
-      filePath: `/media/${opts.status}-${Math.random()}.mkv`,
+      filePath: `/mnt/zurg/special/${opts.status}-${Math.random()}.mkv`,
       status: opts.status,
       isIgnored: opts.isIgnored ?? false,
       mediaDir: opts.mediaDir ?? "special",
@@ -108,7 +112,7 @@ describe("GET /api/bl-finder/counts", () => {
     // include it under any known key, and total should not include it.
     await testDB.db.fileCheck.create({
       data: {
-        filePath: "/media/garbage.mkv",
+        filePath: "/mnt/zurg/special/garbage.mkv",
         status: "garbage" as never,
         isIgnored: false,
         mediaDir: "special",

@@ -5,6 +5,7 @@ import { useToast } from "@/components/toast-provider";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { BlFinderConfigBar } from "./bl-finder-config-bar";
 import { BlFinderRow } from "./bl-finder-row";
+import { ClearAllResultsButton } from "./clear-all-results-button";
 import type {
   BlFinderConfig,
   BlFinderStatus,
@@ -22,13 +23,14 @@ import type {
  */
 export function BlFinderPage() {
   const toast = useToast();
+  const blFinderFetch = useCallback((url: string, init: RequestInit = {}) => fetch(url, { ...init, cache: "no-store" }), []);
 
   const [rows, setRows] = useState<BlFinderRowType[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<BlFinderStatus | null>(null);
   const [config, setConfig] = useState<BlFinderConfig | null>(null);
-  const [envInfo, setEnvInfo] = useState<{ mediaBasePath: string; mediaDirectories: string[] } | null>(null);
+  const [pathUnavailable, setPathUnavailable] = useState(false);
   const [mediaDirs, setMediaDirs] = useState<string[]>([]);
   const [showLog, setShowLog] = useState(false);
   const [logEntries, setLogEntries] = useState<{ t: number; level: string; msg: string }[]>([]);
@@ -57,7 +59,7 @@ export function BlFinderPage() {
       if (statusFilter) params.set("status", statusFilter);
       if (mediaDirFilter) params.set("mediaDir", mediaDirFilter);
       if (search) params.set("search", search);
-      const res = await fetch(`/api/bl-finder?${params.toString()}`);
+      const res = await blFinderFetch(`/api/bl-finder?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         rows: BlFinderRowType[];
@@ -78,12 +80,12 @@ export function BlFinderPage() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, mediaDirFilter, search]);
+  }, [statusFilter, mediaDirFilter, search, blFinderFetch]);
   useEffect(() => { fetchRowsRef.current = fetchRows; }, [fetchRows]);
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/bl-finder/status");
+      const res = await blFinderFetch("/api/bl-finder/status");
       if (!res.ok) return;
       const data = (await res.json()) as BlFinderStatus;
       const requestedAt = recheckRequestedAtRef.current;
@@ -95,30 +97,30 @@ export function BlFinderPage() {
       }
       setStatus(data);
     } catch { /* ignore */ }
-  }, []);
+  }, [blFinderFetch]);
 
   const fetchConfig = useCallback(async () => {
     try {
-      const res = await fetch("/api/bl-finder/config");
+      const res = await blFinderFetch("/api/bl-finder/config");
       if (!res.ok) return;
       const data = (await res.json()) as {
         config: BlFinderConfig;
         defaults: BlFinderConfig;
-        env: { mediaBasePath: string; mediaDirectories: string[] };
+        pathAvailability?: { available: boolean };
       };
       setConfig(data.config);
-      setEnvInfo(data.env);
+      setPathUnavailable(data.pathAvailability?.available === false);
     } catch { /* ignore */ }
-  }, []);
+  }, [blFinderFetch]);
 
   const fetchLog = useCallback(async () => {
     try {
-      const res = await fetch("/api/bl-finder/log?n=100");
+      const res = await blFinderFetch("/api/bl-finder/log?n=100");
       if (!res.ok) return;
       const data = (await res.json()) as { entries: { t: number; level: string; msg: string }[] };
       setLogEntries(data.entries);
     } catch { /* ignore */ }
-  }, []);
+  }, [blFinderFetch]);
 
   // Derive the media-dir filter list from the row set so the dropdown
   // reflects what's actually in the DB.
@@ -188,7 +190,7 @@ export function BlFinderPage() {
   const recheckAll = useCallback(async () => {
     recheckRequestedAtRef.current = Date.now();
     try {
-      const res = await fetch("/api/bl-finder/recheck", {
+      const res = await blFinderFetch("/api/bl-finder/recheck", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -214,11 +216,11 @@ export function BlFinderPage() {
       setRecheckQueued(false);
       toast.showToast("Failed to queue recheck", "error");
     }
-  }, [statusFilter, mediaDirFilter, search, toast, fetchRows]);
+  }, [statusFilter, mediaDirFilter, search, toast, fetchRows, blFinderFetch]);
 
   const triggerScan = useCallback(async () => {
     try {
-      const res = await fetch("/api/bl-finder/trigger-scan", { method: "POST" });
+      const res = await blFinderFetch("/api/bl-finder/trigger-scan", { method: "POST" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { updated: number };
       toast.showToast(`Discovery queued for ${data.updated} file(s)`, "success");
@@ -226,14 +228,14 @@ export function BlFinderPage() {
     } catch (err) {
       toast.showToast("Failed to trigger scan", "error");
     }
-  }, [toast, fetchRows]);
+  }, [toast, fetchRows, blFinderFetch]);
 
   const deleteAll = useCallback(async () => {
     setDeletingAll(true);
     try {
       const body: Record<string, string> = {};
       if (mediaDirFilter) body.mediaDir = mediaDirFilter;
-      const res = await fetch("/api/bl-finder/delete-all", {
+      const res = await blFinderFetch("/api/bl-finder/delete-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -266,7 +268,7 @@ export function BlFinderPage() {
     } finally {
       setDeletingAll(false);
     }
-  }, [mediaDirFilter, toast, fetchRows]);
+  }, [mediaDirFilter, toast, fetchRows, blFinderFetch]);
 
   const recheckOne = useCallback(async (id: number) => {
     const existing = rows.find((row) => row.id === id);
@@ -279,7 +281,7 @@ export function BlFinderPage() {
       }));
     }
     try {
-      const res = await fetch(`/api/bl-finder/recheck/${id}`, { method: "POST" });
+      const res = await blFinderFetch(`/api/bl-finder/recheck/${id}`, { method: "POST" });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error ?? `HTTP ${res.status}`);
@@ -292,11 +294,11 @@ export function BlFinderPage() {
         "error",
       );
     }
-  }, [rows, toast, fetchRows]);
+  }, [rows, toast, fetchRows, blFinderFetch]);
 
   const ignoreOne = useCallback(async (id: number) => {
     try {
-      const res = await fetch(`/api/bl-finder/ignore/${id}`, { method: "POST" });
+      const res = await blFinderFetch(`/api/bl-finder/ignore/${id}`, { method: "POST" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { isIgnored: boolean };
       toast.showToast(data.isIgnored ? "Ignored" : "Un-ignored", "success");
@@ -304,7 +306,7 @@ export function BlFinderPage() {
     } catch (err) {
       toast.showToast("Failed to toggle ignore", "error");
     }
-  }, [toast, fetchRows]);
+  }, [toast, fetchRows, blFinderFetch]);
 
   const deleteOne = useCallback(async (id: number, filePath?: string) => {
     const shortPath = filePath?.split("/").pop() ?? id.toString();
@@ -314,7 +316,7 @@ export function BlFinderPage() {
     setDeleteCandidate(null);
 
     try {
-      const res = await fetch(`/api/bl-finder/delete/${id}`, { method: "POST" });
+      const res = await blFinderFetch(`/api/bl-finder/delete/${id}`, { method: "POST" });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error ?? `HTTP ${res.status}`);
@@ -331,7 +333,7 @@ export function BlFinderPage() {
       // that failed come back.
       void fetchRows();
     }
-  }, [toast, fetchRows]);
+  }, [toast, fetchRows, blFinderFetch]);
 
   // ── Derived ─────────────────────────────────────────────────────────
   const lastPassDisplay = useMemo(() => {
@@ -342,21 +344,6 @@ export function BlFinderPage() {
     if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ago`;
     return `${Math.floor(ms / 3_600_000)}h ago`;
   }, [config?.enabled, status?.lastPassAt]);
-
-  /**
-   * Effective media dirs — the override from config if non-empty,
-   * otherwise the env-var defaults from AppConfig.
-   */
-  const effectiveMediaDirs = useMemo(() => {
-    if (config?.mediaDirs && config.mediaDirs.length > 0) return config.mediaDirs;
-    if (envInfo) return envInfo.mediaDirectories;
-    return [];
-  }, [config?.mediaDirs, envInfo]);
-
-  /** True if the resolved directories come from env rather than config override. */
-  const usingEnvDirs = useMemo(() => {
-    return (!config?.mediaDirs || config.mediaDirs.length === 0) && !!envInfo;
-  }, [config?.mediaDirs, envInfo]);
 
   /** Format a unix ms timestamp for the log. */
   const formatLogTime = useCallback((t: number) => {
@@ -379,13 +366,13 @@ export function BlFinderPage() {
               BL Finder
             </h1>
             <p className="text-xs italic mt-1" style={{ color: "var(--color-on-surface-variant)" }}>
-              Media file readability checks. Configured at the top; the worker runs in the background.
+              Media file readability checks. Scans stay inside the active Zurg mount.
             </p>
           </div>
         </div>
 
         {/* ── Status bar ────────────────────────────────────────── */}
-        {status && config && envInfo && (
+        {status && config && (
           <div
             className="flex flex-wrap items-start gap-x-6 gap-y-1 px-4 py-2 mb-3 text-[11px] font-mono"
             style={{
@@ -420,19 +407,10 @@ export function BlFinderPage() {
               <span className="material-symbols-outlined text-[12px] shrink-0">folder</span>
               <span
                 className="truncate"
-                title={effectiveMediaDirs.map((d) => `${envInfo.mediaBasePath}${d}`).join("\n")}
+                title={config.scanPath}
               >
-                Scanning: {effectiveMediaDirs.map((d) => envInfo.mediaBasePath + d).join(", ")}
+                Scanning: {config.scanPath}
               </span>
-              {usingEnvDirs && (
-                <span
-                  className="text-[10px] italic ml-1"
-                  style={{ color: "rgba(255, 180, 171, 0.7)" }}
-                  title="No media dirs configured in the config bar — using env MEDIA_DIRECTORIES"
-                >
-                  (env)
-                </span>
-              )}
             </span>
 
             {/* DB totals */}
@@ -538,10 +516,10 @@ export function BlFinderPage() {
 
         {/* ── Config bar ────────────────────────────────────────── */}
         {config && (
-          <BlFinderConfigBar
-            config={config}
-            onSaved={(c) => setConfig(c)}
-          />
+          <>
+            {pathUnavailable && <div role="alert" className="mx-4 mb-2 px-3 py-2 text-xs" style={{ color: "#FFD680", border: "1px solid #8A6D2F" }}>The saved scan path is unavailable or invalid. Set a valid path under the active Zurg mount to resume scanning.</div>}
+            <BlFinderConfigBar config={config} onSaved={(c) => { setConfig(c); setPathUnavailable(false); }} blFinderFetch={blFinderFetch} />
+          </>
         )}
 
         {/* ── Filters + actions ─────────────────────────────────── */}
@@ -646,6 +624,11 @@ export function BlFinderPage() {
               Delete broken{mediaDirFilter ? ` in "${mediaDirFilter}" (${counts.broken ?? 0})` : ` (${counts.broken ?? 0})`}
             </button>
           )}
+          <ClearAllResultsButton
+            disabled={!config || config.enabled || !status || status.running || (counts.checking ?? 0) > 0}
+            blFinderFetch={blFinderFetch}
+            onFinished={fetchRows}
+          />
         </div>
       </div>
 

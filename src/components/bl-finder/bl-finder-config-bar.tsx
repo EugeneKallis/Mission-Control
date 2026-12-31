@@ -12,9 +12,11 @@ import type { BlFinderConfig } from "./bl-finder-types";
 export function BlFinderConfigBar({
   config,
   onSaved,
+  blFinderFetch,
 }: {
   config: BlFinderConfig;
   onSaved: (c: BlFinderConfig) => void;
+  blFinderFetch: (url: string, init?: RequestInit) => Promise<Response>;
 }) {
   const toast = useToast();
   const [draft, setDraft] = useState(config);
@@ -36,7 +38,7 @@ export function BlFinderConfigBar({
   const save = async () => {
     setSaving(true);
     try {
-      const res = await fetch("/api/bl-finder/config", {
+      const res = await blFinderFetch("/api/bl-finder/config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(draft),
@@ -107,10 +109,10 @@ export function BlFinderConfigBar({
         onChange={(v) => update("discoverIntervalSec", v)}
         min={0}
       />
-      <MediaDirsField
-        dirs={draft.mediaDirs}
-        onChange={(v) => update("mediaDirs", v)}
-      />
+      <label className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: "var(--color-on-surface-variant)" }}>Scan path (Zurg)</span>
+        <input value={draft.scanPath} onChange={(event) => update("scanPath", event.target.value)} className="px-2 py-1 text-xs font-mono" style={{ background: "var(--color-surface-container)", color: "var(--color-on-surface)", border: "1px solid var(--color-border)" }} />
+      </label>
       <div className="flex w-full sm:w-auto items-center justify-between sm:justify-start gap-2 sm:ml-auto">
         {/* Enable/disable toggle */}
         <label
@@ -169,90 +171,6 @@ export function BlFinderConfigBar({
         </button>
       </div>
     </div>
-  );
-}
-
-function MediaDirsField({
-  dirs,
-  onChange,
-}: {
-  dirs: string[];
-  onChange: (dirs: string[]) => void;
-}) {
-  const [input, setInput] = useState("");
-
-  const add = (raw: string) => {
-    const v = raw.trim().replace(/\/\/?$/, ""); // drop trailing slashes
-    if (!v) return;
-    if (dirs.includes(v)) return;
-    onChange([...dirs, v]);
-  };
-
-  const remove = (idx: number) => {
-    const next = dirs.filter((_, i) => i !== idx);
-    onChange(next);
-  };
-
-  return (
-    <label className="flex w-full min-w-0 sm:w-auto sm:min-w-[260px] flex-col gap-0.5">
-      <span className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: "var(--color-on-surface-variant)" }}>
-        Media Dirs
-      </span>
-      <div
-        className="flex flex-wrap items-center gap-1 px-2 py-1 min-h-[32px]"
-        style={{
-          background: "var(--color-surface-container)",
-          color: "var(--color-on-surface)",
-          border: "1px solid var(--color-border)",
-        }}
-      >
-        {dirs.map((d, i) => (
-          <span
-            key={d}
-            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono"
-            style={{
-              background: "rgba(86, 255, 167, 0.12)",
-              color: "var(--color-primary-fixed)",
-              border: "1px solid rgba(86, 255, 167, 0.2)",
-            }}
-          >
-            {d}
-            <button
-              type="button"
-              onClick={() => remove(i)}
-              className="text-[10px] leading-none cursor-pointer hover:text-white transition-colors"
-              style={{ color: "rgba(255,255,255,0.4)" }}
-            >
-              ✕
-            </button>
-          </span>
-        ))}
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === ",") {
-              e.preventDefault();
-              add(input);
-              setInput("");
-            }
-            if (e.key === "Backspace" && input === "" && dirs.length > 0) {
-              remove(dirs.length - 1);
-            }
-          }}
-          onBlur={() => {
-            if (input.trim()) {
-              add(input);
-              setInput("");
-            }
-          }}
-          placeholder={dirs.length === 0 ? "empty → uses env MEDIA_DIRECTORIES" : "add dir…"}
-          className="flex-1 min-w-[80px] text-[11px] font-mono bg-transparent outline-none border-none"
-          style={{ color: "var(--color-on-surface)" }}
-        />
-      </div>
-    </label>
   );
 }
 

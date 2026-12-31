@@ -23,6 +23,7 @@ export interface BlFinderConfig {
   recheckAgeDays: number;
   discoverIntervalSec: number;
   mediaDirs: string[];
+  scanPath: string;
 }
 
 export interface BlFinderStatus {

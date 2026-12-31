@@ -16,6 +16,10 @@ import {
 } from "bun:test";
 import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { getRequest, jsonBody, status } from "@/test-utils/route-helpers";
+mock.module("@/lib/bl-finder-security", () => ({
+  requireBlFinderRequest: async () => null,
+  validateCurrentBlFinderPath: async (path: string) => path,
+}));
 
 let testDB: TestDB;
 
@@ -48,9 +52,9 @@ async function seedRow(p: { filePath: string; status?: string; mediaDir?: string
 
 describe("GET /api/bl-finder", () => {
   test("returns rows, total, and counts", async () => {
-    await seedRow({ filePath: "/m/a.mkv", status: "ok" });
-    await seedRow({ filePath: "/m/b.mkv", status: "broken" });
-    await seedRow({ filePath: "/m/c.mkv", status: "pending" });
+    await seedRow({ filePath: "/mnt/zurg/special/a.mkv", status: "ok" });
+    await seedRow({ filePath: "/mnt/zurg/special/b.mkv", status: "broken" });
+    await seedRow({ filePath: "/mnt/zurg/special/c.mkv", status: "pending" });
 
     const { GET } = await loadRoute();
     const res = await GET(getRequest("/api/bl-finder"));
@@ -68,8 +72,8 @@ describe("GET /api/bl-finder", () => {
   });
 
   test("filters by status", async () => {
-    await seedRow({ filePath: "/m/a.mkv", status: "ok" });
-    await seedRow({ filePath: "/m/b.mkv", status: "broken" });
+    await seedRow({ filePath: "/mnt/zurg/special/a.mkv", status: "ok" });
+    await seedRow({ filePath: "/mnt/zurg/special/b.mkv", status: "broken" });
 
     const { GET } = await loadRoute();
     const res = await GET(getRequest("/api/bl-finder?status=broken"));
@@ -79,8 +83,8 @@ describe("GET /api/bl-finder", () => {
   });
 
   test("filters by mediaDir", async () => {
-    await seedRow({ filePath: "/m/a.mkv", mediaDir: "movies" });
-    await seedRow({ filePath: "/m/b.mkv", mediaDir: "special" });
+    await seedRow({ filePath: "/mnt/zurg/special/a.mkv", mediaDir: "movies" });
+    await seedRow({ filePath: "/mnt/zurg/special/b.mkv", mediaDir: "special" });
 
     const { GET } = await loadRoute();
     const res = await GET(getRequest("/api/bl-finder?mediaDir=movies"));
@@ -90,8 +94,8 @@ describe("GET /api/bl-finder", () => {
   });
 
   test("filters by search (substring on filePath)", async () => {
-    await seedRow({ filePath: "/media/movies/foo.mkv" });
-    await seedRow({ filePath: "/media/special/bar.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/movies/foo.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/special/bar.mkv" });
 
     const { GET } = await loadRoute();
     const res = await GET(getRequest("/api/bl-finder?search=foo"));
@@ -100,11 +104,20 @@ describe("GET /api/bl-finder", () => {
     expect(body.rows[0].filePath).toContain("foo");
   });
 
+  test("hides historical traversal paths from the active result set", async () => {
+    await seedRow({ filePath: "/mnt/zurg/special/good.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/../outside.mkv" });
+    const { GET } = await loadRoute();
+    const body = (await jsonBody(await GET(getRequest("/api/bl-finder")))) as { rows: { filePath: string }[]; total: number };
+    expect(body.total).toBe(1);
+    expect(body.rows[0]?.filePath).toBe("/mnt/zurg/special/good.mkv");
+  });
+
   test("excludes ignored rows from the default list", async () => {
-    await seedRow({ filePath: "/m/a.mkv" });
-    await seedRow({ filePath: "/m/b.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/a.mkv" });
+    await seedRow({ filePath: "/mnt/zurg/special/b.mkv" });
     await testDB.db.fileCheck.update({
-      where: { filePath: "/m/a.mkv" },
+      where: { filePath: "/mnt/zurg/special/a.mkv" },
       data: { isIgnored: true },
     });
 
@@ -112,12 +125,12 @@ describe("GET /api/bl-finder", () => {
     const res = await GET(getRequest("/api/bl-finder"));
     const body = (await jsonBody(res)) as { rows: { filePath: string }[] };
     expect(body.rows).toHaveLength(1);
-    expect(body.rows[0].filePath).toBe("/m/b.mkv");
+    expect(body.rows[0].filePath).toBe("/mnt/zurg/special/b.mkv");
   });
 
   test("respects limit and offset", async () => {
     for (let i = 0; i < 5; i++) {
-      await seedRow({ filePath: `/m/${i}.mkv` });
+      await seedRow({ filePath: `/mnt/zurg/special/${i}.mkv` });
     }
 
     const { GET } = await loadRoute();
