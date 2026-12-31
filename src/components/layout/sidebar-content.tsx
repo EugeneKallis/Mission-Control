@@ -137,6 +137,18 @@ export function SidebarContent({
       .catch(() => { /* keep default layout */ });
   }, []);
 
+  useEffect(() => {
+    const onGroupVisibility = (event: Event) => {
+      const { id, hidden } = (event as CustomEvent<{ id: string; hidden: boolean }>).detail;
+      setSidebarLayout((current) => current && ({
+        ...current,
+        groups: current.groups.map((group) => group.id === id ? { ...group, hidden } : group),
+      }));
+    };
+    window.addEventListener("navigation:group-visibility", onGroupVisibility);
+    return () => window.removeEventListener("navigation:group-visibility", onGroupVisibility);
+  }, []);
+
   // Poll the BL Finder broken count so the nav badge stays fresh.
   // 60s matches the uptime poll; we also re-fetch on tab focus so a
   // backgrounded tab picks up new broken rows quickly when reopened.
@@ -367,6 +379,7 @@ export function SidebarContent({
 
         <div className="my-3 mx-5 h-px bg-outline-variant/30" />
         {layout.groups.map((group) => {
+          if (group.hidden) return null;
           if (group.items.length === 0) return null;
           if (group.id === "ungrouped") {
             return <div key={group.id}><div className="my-3 mx-5 h-px bg-outline-variant/30" />{group.items.map(renderEntry)}</div>;

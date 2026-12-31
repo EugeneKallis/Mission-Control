@@ -17,6 +17,7 @@ export interface NavGroup {
   id: string;
   name: string;
   defaultCollapsed: boolean;
+  hidden?: boolean;
   items: string[];
 }
 

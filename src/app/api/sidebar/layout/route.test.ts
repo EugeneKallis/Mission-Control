@@ -30,6 +30,13 @@ describe("sidebar layout API", () => {
     expect((await PUT(request(layout))).status).toBe(200);
     expect((await GET()).json()).resolves.toEqual(layout);
   });
+  test("PUT and GET preserve a hidden group", async () => {
+    const { PUT, GET } = await load();
+    const layout = defaultSidebarLayout();
+    const hiddenLayout = { ...layout, groups: layout.groups.map((group) => group.id === "agent" ? { ...group, hidden: true } : group) };
+    expect((await PUT(request(hiddenLayout))).status).toBe(200);
+    expect((await GET()).json()).resolves.toEqual(hiddenLayout);
+  });
   test("PUT rejects duplicate keys", async () => {
     const { PUT } = await load();
     const layout = defaultSidebarLayout();

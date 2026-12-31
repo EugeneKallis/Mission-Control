@@ -32,6 +32,16 @@ describe("sidebar layout", () => {
     expect(await getSidebarLayout()).toEqual(layout);
   });
 
+  test("round-trips hidden groups and rejects non-boolean group hidden values", async () => {
+    const { getSidebarLayout, saveSidebarLayout, normalizeSidebarLayout } = await load();
+    const layout = defaultSidebarLayout();
+    const hiddenLayout = { ...layout, groups: layout.groups.map((group, index) => ({ ...group, ...(index === 0 ? { hidden: true } : {}) })) };
+    await saveSidebarLayout(hiddenLayout);
+    expect((await getSidebarLayout()).groups[0]).toMatchObject({ id: "agent", hidden: true });
+    expect((await getSidebarLayout()).groups[1]).not.toHaveProperty("hidden");
+    expect(() => normalizeSidebarLayout({ ...layout, groups: layout.groups.map((group, index) => index === 0 ? { ...group, hidden: "yes" } : group) })).toThrow(/hidden must be boolean/);
+  });
+
   test("rejects duplicate, unknown, and missing keys", async () => {
     const { normalizeSidebarLayout } = await load();
     const layout = defaultSidebarLayout();

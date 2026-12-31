@@ -24,6 +24,7 @@ export function normalizeSidebarLayout(input: unknown): SidebarLayout {
       typeof group.defaultCollapsed === "boolean" ? group.defaultCollapsed :
       typeof group.collapsed === "boolean" ? group.collapsed : undefined;
     if (typeof defaultCollapsed !== "boolean") throw new Error(`group ${id} defaultCollapsed must be boolean`);
+    if (group.hidden !== undefined && typeof group.hidden !== "boolean") throw new Error(`group ${id} hidden must be boolean`);
     if (!Array.isArray(group.items) || group.items.some((key) => typeof key !== "string")) throw new Error(`group ${id} items must be strings`);
     groupIds.add(id);
     const items = group.items.map((key) => key.trim());
@@ -32,7 +33,7 @@ export function normalizeSidebarLayout(input: unknown): SidebarLayout {
       if (seen.has(key)) throw new Error(`Navigation key appears more than once: ${key}`);
       seen.add(key);
     }
-    return { id, name, defaultCollapsed, items };
+    return { id, name, defaultCollapsed, ...(group.hidden === undefined ? {} : { hidden: group.hidden }), items };
   });
 
   const hidden = value.hidden.map((key) => key.trim());

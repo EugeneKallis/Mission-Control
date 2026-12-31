@@ -161,6 +161,16 @@ describe("SidebarContent — navigation layout", () => {
     expect(screen.queryByText("Pi Agent")).not.toBeInTheDocument();
   });
 
+  test("hides a group's heading, divider, and pages while keeping fixed Navigation", async () => {
+    const layout = defaultSidebarLayout();
+    const raw = { ...layout, groups: layout.groups.map((group) => group.id === "agent" ? { ...group, hidden: true } : group) };
+    mockFetch((url) => url.includes("/api/sidebar/layout") ? raw : []);
+    render(<SidebarContent />);
+    await waitFor(() => expect(screen.queryByText("Agent")).not.toBeInTheDocument());
+    expect(screen.queryByText("Pi Agent")).not.toBeInTheDocument();
+    expect(screen.getByText("Navigation")).toBeInTheDocument();
+  });
+
   test("collapses and expands a group", async () => {
     mockFetch((url) => url.includes("/api/sidebar/layout") ? defaultSidebarLayout() : []);
     render(<SidebarContent />);
@@ -169,6 +179,34 @@ describe("SidebarContent — navigation layout", () => {
     expect(screen.queryByText("Pi Agent")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("Agent"));
     expect(screen.getByText("Pi Agent")).toBeInTheDocument();
+  });
+  test("applies group visibility events without changing other groups or their expanded state", async () => {
+    mockFetch((url) => url.includes("/api/sidebar/layout") ? defaultSidebarLayout() : []);
+    render(<SidebarContent />);
+    await waitFor(() => expect(screen.getByText("Agent")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Agent"));
+    expect(screen.queryByText("Pi Agent")).not.toBeInTheDocument();
+
+    act(() => window.dispatchEvent(new CustomEvent("navigation:group-visibility", { detail: { id: "activity", hidden: true } })));
+    expect(screen.queryByText("Activity")).not.toBeInTheDocument();
+    expect(screen.queryByText("History")).not.toBeInTheDocument();
+    expect(screen.getByText("Agent")).toBeInTheDocument();
+    expect(screen.queryByText("Pi Agent")).not.toBeInTheDocument();
+    expect(screen.getByText("Navigation")).toBeInTheDocument();
+  });
+  test("applies consecutive show events for different groups to both mounted sidebars", async () => {
+    const layout = defaultSidebarLayout();
+    layout.groups = layout.groups.map((group) => group.id === "agent" || group.id === "activity" ? { ...group, hidden: true } : group);
+    mockFetch((url) => url.includes("/api/sidebar/layout") ? layout : []);
+    render(<><SidebarContent /><SidebarContent /></>);
+    await waitFor(() => expect(screen.queryByText("Activity")).not.toBeInTheDocument());
+    act(() => {
+      window.dispatchEvent(new CustomEvent("navigation:group-visibility", { detail: { id: "activity", hidden: false } }));
+      window.dispatchEvent(new CustomEvent("navigation:group-visibility", { detail: { id: "agent", hidden: false } }));
+    });
+    expect(screen.getAllByText("Activity")).toHaveLength(2);
+    expect(screen.getAllByText("Agent")).toHaveLength(2);
+    expect(screen.getAllByText("Pi Agent")).toHaveLength(2);
   });
   test("a group marked defaultCollapsed starts collapsed in the sidebar", async () => {
     const layout = defaultSidebarLayout();
