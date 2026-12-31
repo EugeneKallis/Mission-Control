@@ -21,10 +21,12 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { lstat, readlink, rm } from "fs/promises";
-import { deleteFileCheckRow, getBlFinderConfig, listBrokenFileChecks } from "@/lib/db/queries";
+import { deleteFileCheckRow, getBlFinderConfig, getFileCheck, listBrokenFileChecks } from "@/lib/db/queries";
 import { probeFileReadable } from "@/lib/broken-link";
 import { isAuthorizedBlFinderFile, requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 import { getConfig } from "@/lib/config";
+import { unlinkBrokenLeaf } from "@/lib/bl-finder-leaf";
+import { probeZurgAvailability } from "@/lib/media-dependency-breaker";
 
 interface DeleteResult {
   id: number;
@@ -36,10 +38,19 @@ interface DeleteResult {
 export async function POST(request: NextRequest) {
   const denied = await requireBlFinderRequest(request);
   if (denied) return denied;
-  const body = (await request.json().catch(() => ({}))) as {
-    mediaDir?: string;
-  };
-  const mediaDir = body.mediaDir || undefined;
+  let body: unknown;
+  try { body = await request.json(); }
+  catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "mediaDir" && key !== "search")) {
+    return NextResponse.json({ error: "Invalid filters" }, { status: 400 });
+  }
+  const filters = body as Record<string, unknown>;
+  if ((filters.mediaDir !== undefined && (typeof filters.mediaDir !== "string" || !filters.mediaDir)) ||
+      (filters.search !== undefined && typeof filters.search !== "string")) {
+    return NextResponse.json({ error: "Filters must be strings" }, { status: 400 });
+  }
+  const mediaDir = filters.mediaDir as string | undefined;
+  const search = filters.search as string | undefined;
   let activeScanPath: string;
   try { activeScanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath); }
   catch { return NextResponse.json({ error: "Invalid active scan path" }, { status: 409 }); }
@@ -47,7 +58,7 @@ export async function POST(request: NextRequest) {
 
   let rows;
   try {
-    rows = await listBrokenFileChecks({ mediaDir, scanPath: activeScanPath });
+    rows = await listBrokenFileChecks({ mediaDir, search, scanPath: activeScanPath, take: 251 });
   } catch (err) {
     return NextResponse.json(
       { error: `Failed to query broken files: ${(err as Error).message}` },
@@ -55,14 +66,22 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (rows.length > 250) return NextResponse.json({ error: "Selection exceeds the 250 file limit; narrow the filters" }, { status: 409 });
+
   if (rows.length === 0) {
     return NextResponse.json({ deleted: 0, total: 0, results: [] as DeleteResult[] });
   }
 
   const results: DeleteResult[] = [];
+  const seenPaths = new Set<string>();
   const deleteIdentities = new Map<number, { dev: number; ino: number; target: string }>();
 
   for (const row of rows) {
+    if (seenPaths.has(row.filePath)) {
+      results.push({ id: row.id, filePath: row.filePath, deleted: false, error: "Duplicate path skipped" });
+      continue;
+    }
+    seenPaths.add(row.filePath);
     // ── Safety checks (same as individual delete) ────────────
     try {
       if (!(await isAuthorizedBlFinderFile(row.filePath, activeScanPath)) || !(await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot))) {
@@ -70,6 +89,25 @@ export async function POST(request: NextRequest) {
         continue;
       }
       const st = await lstat(row.filePath);
+      if (st.isFile() && !st.isSymbolicLink()) {
+        await unlinkBrokenLeaf(row.filePath, async () => {
+          const fresh = await getFileCheck(row.id);
+          const config = await getBlFinderConfig();
+          return fresh.filePath === row.filePath && fresh.status === "broken" && !fresh.isIgnored && config.scanPath === activeScanPath &&
+            await isAuthorizedBlFinderFile(row.filePath, activeScanPath) && await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot) &&
+            await probeZurgAvailability();
+        }, async () => {
+          const probe = await probeFileReadable(row.filePath, 10);
+          return { ok: probe.ok, error: probe.error };
+        });
+        try {
+          await deleteFileCheckRow(row.id);
+          results.push({ id: row.id, filePath: row.filePath, deleted: true });
+        } catch (err) {
+          results.push({ id: row.id, filePath: row.filePath, deleted: true, error: `Leaf removed but DB row may remain: ${(err as Error).message}` });
+        }
+        continue;
+      }
       if (!st.isSymbolicLink()) {
         const msg = "Not a symlink — refusing to delete";
         console.error(`[bl-finder:delete-all] row ${row.id} ${row.filePath}: ${msg}`);

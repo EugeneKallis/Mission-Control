@@ -40,6 +40,7 @@ beforeAll(async () => {
   mock.module("@/lib/broken-link", () => ({
     probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
+  mock.module("@/lib/media-dependency-breaker", () => ({ probeZurgAvailability: async () => true }));
 });
 
 beforeEach(() => {
@@ -47,7 +48,7 @@ beforeEach(() => {
   mockProbeResult = {
     ok: false,
     packets: 0,
-    error: "no packets (mock)",
+    error: "no packets emitted in first 5s",
     elapsedMs: 5,
   };
 });
@@ -166,13 +167,31 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     expect(stillThere.id).toBe(row.id);
   });
 
-  test("refuses to delete a real file (not a symlink)", async () => {
+  test("removes the exact broken regular leaf", async () => {
     const f = join(tmpDir, "file.mkv");
     await writeFile(f, "");
     const row = await seed({ filePath: f });
     const res = await callDelete(row.id);
-    expect(status(res)).toBe(409);
-    const body = (await jsonBody(res)) as { error: string };
-    expect(body.error).toMatch(/not a symlink/);
+    expect(status(res)).toBe(200);
+    await expect(lstat(f)).rejects.toThrow();
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).toBeNull();
+  });
+
+  test("refuses a regular leaf when ffprobe reports it healthy", async () => {
+    mockProbeResult = { ok: true, packets: 3, elapsedMs: 5 };
+    const f = join(tmpDir, "healthy.mkv");
+    await writeFile(f, "video");
+    const row = await seed({ filePath: f });
+    expect(status(await callDelete(row.id))).toBe(409);
+    expect((await lstat(f)).isFile()).toBe(true);
+  });
+
+  test("refuses a regular leaf when ffprobe times out", async () => {
+    mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    const f = join(tmpDir, "timeout.mkv");
+    await writeFile(f, "video");
+    const row = await seed({ filePath: f });
+    expect(status(await callDelete(row.id))).toBe(409);
+    expect((await lstat(f)).isFile()).toBe(true);
   });
 });

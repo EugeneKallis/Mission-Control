@@ -21,6 +21,8 @@ import { deleteFileCheckRow, getBlFinderConfig, getFileCheck } from "@/lib/db/qu
 import { probeFileReadable } from "@/lib/broken-link";
 import { isAuthorizedBlFinderFile, requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 import { getConfig } from "@/lib/config";
+import { unlinkBrokenLeaf } from "@/lib/bl-finder-leaf";
+import { probeZurgAvailability } from "@/lib/media-dependency-breaker";
 
 export async function POST(
   _request: NextRequest,
@@ -60,6 +62,27 @@ export async function POST(
   let identity: { dev: number; ino: number; target: string };
   try {
     const st = await lstat(row.filePath);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      try {
+        await unlinkBrokenLeaf(row.filePath, async () => {
+          const fresh = await getFileCheck(id);
+          const config = await getBlFinderConfig();
+          return fresh.filePath === row.filePath && fresh.status === "broken" && !fresh.isIgnored && config.scanPath === activeScanPath &&
+            await isAuthorizedBlFinderFile(row.filePath, activeScanPath) && await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot) &&
+            await probeZurgAvailability();
+        }, async () => {
+          const probe = await probeFileReadable(row.filePath, 10);
+          return { ok: probe.ok, error: probe.error };
+        });
+      } catch (err) {
+        return NextResponse.json({ error: `Refusing to remove leaf: ${(err as Error).message}` }, { status: 409 });
+      }
+      try { await deleteFileCheckRow(id); }
+      catch (err) {
+        return NextResponse.json({ id, deleted: true, deleted_leaf: true, row_remaining: true, error: `Leaf removed but DB row may remain: ${(err as Error).message}` });
+      }
+      return NextResponse.json({ id, filePath: row.filePath, deleted: true, deleted_leaf: true });
+    }
     if (!st.isSymbolicLink()) {
       return NextResponse.json(
         { error: "Path is not a symlink; refusing to delete" },

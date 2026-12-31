@@ -32,6 +32,7 @@ let mockProbeResult: {
   elapsedMs: number;
 };
 let afterProbe: (() => Promise<void>) | null = null;
+let zurgAvailable = true;
 
 beforeAll(async () => {
   testDB = await makeTestDB();
@@ -39,10 +40,12 @@ beforeAll(async () => {
   mock.module("@/lib/broken-link", () => ({
     probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
+  mock.module("@/lib/media-dependency-breaker", () => ({ probeZurgAvailability: async () => zurgAvailable }));
 });
 
 beforeEach(async () => {
   afterProbe = null;
+  zurgAvailable = true;
   await testDB.db.fileCheck.deleteMany();
   await testDB.db.setting.deleteMany();
   tmpDir = await mkdtemp(join(tmpdir(), "blf-delete-all-"));
@@ -52,7 +55,7 @@ beforeEach(async () => {
   mockProbeResult = {
     ok: false,
     packets: 0,
-    error: "no packets (mock)",
+    error: "no packets emitted in first 5s",
     elapsedMs: 5,
   };
 });
@@ -191,6 +194,56 @@ describe("POST /api/bl-finder/delete-all", () => {
     expect(body.results.every((r) => r.deleted)).toBe(true);
   });
 
+  test("removes regular broken leaves without recursive deletion", async () => {
+    const file = join(tmpDir, "leaf.mkv");
+    await writeFile(file, "contents");
+    await seed({ filePath: file });
+    const res = await callDeleteAll();
+    expect(status(res)).toBe(200);
+    expect((await jsonBody(res) as { deleted: number }).deleted).toBe(1);
+    await expect(lstat(file)).rejects.toThrow();
+  });
+
+  test("keeps a regular leaf and row when Zurg health is inconclusive", async () => {
+    zurgAvailable = false;
+    const file = join(tmpDir, "unavailable.mkv");
+    await writeFile(file, "contents");
+    const row = await seed({ filePath: file });
+    const res = await callDeleteAll();
+    expect((await jsonBody(res) as { deleted: number }).deleted).toBe(0);
+    expect((await lstat(file)).isFile()).toBe(true);
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
+  });
+
+  test("reports regular-leaf outage skips while continuing symlink deletes", async () => {
+    zurgAvailable = false;
+    const regular = join(tmpDir, "outage.mkv");
+    const link = await createBrokenSymlink("still-deletes.mkv");
+    await writeFile(regular, "contents");
+    const row = await seed({ filePath: regular });
+    await seed({ filePath: link });
+    const body = await jsonBody(await callDeleteAll()) as {
+      deleted: number;
+      results: { deleted: boolean }[];
+    };
+    expect(body.deleted).toBe(1);
+    expect(body.results.filter((result) => !result.deleted)).toHaveLength(1);
+    expect((await lstat(regular)).isFile()).toBe(true);
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
+  });
+
+  test("refuses selections over 250 before deleting any file", async () => {
+    const paths = await Promise.all(Array.from({ length: 251 }, async (_, i) => {
+      const file = join(tmpDir, `limit-${i}.mkv`);
+      await writeFile(file, "contents");
+      return file;
+    }));
+    await testDB.db.fileCheck.createMany({ data: paths.map((filePath) => ({ filePath, status: "broken", mediaDir: "special" })) });
+    const res = await callDeleteAll();
+    expect(status(res)).toBe(409);
+    expect((await lstat(paths[0])).isFile()).toBe(true);
+  });
+
   test("skips non-broken rows", async () => {
     const brokenLink = await createBrokenSymlink("broken.mkv");
     const okLink = await createHealthySymlink("ok.mkv");
@@ -298,8 +351,7 @@ describe("POST /api/bl-finder/delete-all", () => {
     await seed({ filePath: notSymlink });
     await seed({ filePath: alsoGood });
 
-    // Mock returns unplayable for all rows. The only non-deletable
-    // row is notSymlink (regular file, caught by lstat).
+    // Mock returns unplayable for all rows; the regular leaf is eligible too.
     const res = await callDeleteAll();
     expect(status(res)).toBe(200);
     const body = (await jsonBody(res)) as {
@@ -307,10 +359,8 @@ describe("POST /api/bl-finder/delete-all", () => {
       total: number;
       results: { deleted: boolean; error?: string }[];
     };
-    // 3 symlinks deleted (all unplayable), 1 regular file refused.
-    expect(body.deleted).toBe(3);
+    expect(body.deleted).toBe(4);
     expect(body.total).toBe(4);
-    expect(body.results.filter((r) => !r.deleted).length).toBe(1);
-    expect(body.results.find((r) => !r.deleted)?.error).toMatch(/not a symlink/i);
+    expect(body.results.filter((r) => !r.deleted).length).toBe(0);
   });
 });

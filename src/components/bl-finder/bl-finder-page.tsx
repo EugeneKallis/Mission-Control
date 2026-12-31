@@ -235,6 +235,7 @@ export function BlFinderPage() {
     try {
       const body: Record<string, string> = {};
       if (mediaDirFilter) body.mediaDir = mediaDirFilter;
+      if (search) body.search = search;
       const res = await blFinderFetch("/api/bl-finder/delete-all", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -249,13 +250,13 @@ export function BlFinderPage() {
       const errors = data.results.filter((r) => !r.deleted);
       if (errors.length === 0) {
         toast.showToast(
-          `Deleted ${data.deleted} broken symlink${data.deleted === 1 ? "" : "s"}`,
+          `Removed ${data.deleted} broken file${data.deleted === 1 ? "" : "s"}`,
           "success",
         );
       } else {
         const firstErr = errors[0]?.error ?? "unknown";
         toast.showToast(
-          `Deleted ${data.deleted}/${data.total} — ${errors.length} failed: ${firstErr}`,
+          `Removed ${data.deleted}/${data.total} — ${errors.length} skipped or failed: ${firstErr}`,
           "error",
         );
         console.warn("Delete-all failures:", errors);
@@ -321,7 +322,7 @@ export function BlFinderPage() {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error ?? `HTTP ${res.status}`);
       }
-      toast.showToast(`Deleted ${shortPath}`, "success");
+      toast.showToast(`Removed ${shortPath}`, "success");
       // Re-fetch in the background to sync with the server.
       void fetchRows();
     } catch (err) {
@@ -666,16 +667,14 @@ export function BlFinderPage() {
         open={deleteCandidate !== null}
         onClose={() => setDeleteCandidate(null)}
         onConfirm={() => { if (deleteCandidate) void deleteOne(deleteCandidate.id, deleteCandidate.filePath); }}
-        title="Delete broken symlink?"
+        title="Delete broken file?"
         icon="delete"
         confirmLabel="Delete"
         variant="danger"
       >
         <div className="space-y-2 text-sm text-on-surface-variant">
           <p>
-            This will remove the symlink on disk and the row from the
-            database. The target file (on the webdav / rclone mount) will
-            <strong> not</strong> be touched.
+            This permanently removes the exact listed broken file and its database row. Local Zurg files are removed; virtual Zurg entries are hidden when unlinked. No directory or torrent is removed.
           </p>
           {deleteCandidate && (
             <pre
@@ -692,18 +691,16 @@ export function BlFinderPage() {
         open={deleteAllOpen}
         onClose={() => setDeleteAllOpen(false)}
         onConfirm={() => void deleteAll()}
-        title="Delete broken symlinks?"
+        title="Delete broken files?"
         icon="delete_sweep"
         confirmLabel={deletingAll ? "Deleting…" : "Delete broken"}
         variant="danger"
       >
         <div className="space-y-3 text-sm">
           <p style={{ color: "#FFB4AB" }}>
-            This will permanently remove <strong>{counts.broken ?? 0}</strong> broken
-            {mediaDirFilter ? ` symlinks in "${mediaDirFilter}"` : ` symlinks from across all media directories`}.
-            Each symlink on disk will be removed and its database row
-            deleted. The target files on the remote mount will
-            <strong> not</strong> be touched.
+            This permanently removes exact listed broken files and their database rows
+            {mediaDirFilter ? ` in "${mediaDirFilter}"` : " across all media directories"}.
+            Local Zurg files are removed; virtual Zurg entries are hidden when unlinked. No directories or torrents are removed.
           </p>
           <p className="text-xs italic" style={{ color: "var(--color-on-surface-variant)" }}>
             Files that are not currently broken (status "ok", "pending",

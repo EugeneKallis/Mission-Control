@@ -961,12 +961,13 @@ export async function clearAllBlFinderResults(): Promise<{ cleared: number } | {
  * List all non-ignored broken rows, optionally filtered by mediaDir.
  * Used by the delete-all bulk operation.
  */
-export async function listBrokenFileChecks(opts: { mediaDir?: string; scanPath?: string } = {}) {
+export async function listBrokenFileChecks(opts: { mediaDir?: string; search?: string; scanPath?: string; take?: number } = {}) {
   const where: Record<string, unknown> = { status: "broken", isIgnored: false };
   if (opts.mediaDir) where.mediaDir = opts.mediaDir;
-  if (opts.scanPath) where.filePath = { startsWith: `${opts.scanPath}/` };
+  if (opts.search) where.filePath = { contains: opts.search };
+  if (opts.scanPath) where.filePath = opts.search ? { startsWith: `${opts.scanPath}/`, contains: opts.search } : { startsWith: `${opts.scanPath}/` };
   if (opts.scanPath) where.NOT = [{ filePath: { contains: ".." } }, { filePath: { contains: "\\" } }, { filePath: { contains: "//" } }, { filePath: { contains: "/./" } }];
-  return db.fileCheck.findMany({ where });
+  return db.fileCheck.findMany({ where, ...(opts.take ? { take: opts.take } : {}) });
 }
 
 export async function toggleFileCheckIgnore(id: number) {
