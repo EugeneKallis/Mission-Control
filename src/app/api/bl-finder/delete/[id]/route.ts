@@ -23,6 +23,11 @@ import { isAuthorizedBlFinderFile, requireBlFinderRequest, validateCurrentBlFind
 import { getConfig } from "@/lib/config";
 import { unlinkBrokenLeaf } from "@/lib/bl-finder-leaf";
 import { probeZurgAvailability } from "@/lib/media-dependency-breaker";
+import { logBlFinder } from "@/lib/db/queries";
+
+async function logDelete(level: "info" | "warn" | "error", msg: string) {
+  try { await logBlFinder(level, msg); } catch { /* best effort */ }
+}
 
 export async function POST(
   _request: NextRequest,
@@ -33,6 +38,7 @@ export async function POST(
   const { id: idStr } = await context.params;
   const id = Number(idStr);
   if (!Number.isInteger(id) || id <= 0) {
+    await logDelete("warn", "Delete: rejected — invalid row ID");
     return NextResponse.json({ error: "Invalid id" }, { status: 400 });
   }
 
@@ -40,10 +46,12 @@ export async function POST(
   try {
     row = await getFileCheck(id);
   } catch (err) {
+    await logDelete("error", `Delete row ${id}: failed — row could not be loaded`);
     return NextResponse.json({ error: `Row not found: ${(err as Error).message}` }, { status: 404 });
   }
 
   if (row.status !== "broken") {
+    await logDelete("warn", `Delete row ${id}: refused — row status is not broken`);
     return NextResponse.json(
       { error: `Refusing to delete: row status is '${row.status}', not 'broken'` },
       { status: 409 },
@@ -52,9 +60,10 @@ export async function POST(
 
   let activeScanPath: string;
   try { activeScanPath = await validateCurrentBlFinderPath((await getBlFinderConfig()).scanPath); }
-  catch { return NextResponse.json({ error: "Invalid active scan path" }, { status: 409 }); }
+  catch { await logDelete("warn", `Delete row ${id}: refused — active scan path is invalid`); return NextResponse.json({ error: "Invalid active scan path" }, { status: 409 }); }
   const trustedDeleteRoot = getConfig().specialMediaPath;
   if (!(await isAuthorizedBlFinderFile(row.filePath, activeScanPath)) || !(await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot))) {
+    await logDelete("warn", `Delete row ${id}: refused — file is outside trusted delete authorization`);
     return NextResponse.json({ error: "Path outside trusted delete authorization" }, { status: 409 });
   }
 
@@ -75,15 +84,25 @@ export async function POST(
           return { ok: probe.ok, error: probe.error };
         });
       } catch (err) {
+        const message = (err as Error).message;
+        const reason = message === "File recovered or ffprobe could not confirm it is broken"
+          ? "leaf probe was inconclusive or found recovery"
+          : message === "Leaf changed or could not be verified" || message === "Leaf changed, recovered, or could not be verified"
+            ? "leaf identity or authorization changed"
+            : "leaf safety checks failed";
+        await logDelete("warn", `Delete row ${id}: refused — ${reason}`);
         return NextResponse.json({ error: `Refusing to remove leaf: ${(err as Error).message}` }, { status: 409 });
       }
       try { await deleteFileCheckRow(id); }
       catch (err) {
+        await logDelete("warn", `Delete row ${id}: partial — file removed, database row cleanup failed`);
         return NextResponse.json({ id, deleted: true, deleted_leaf: true, row_remaining: true, error: `Leaf removed but DB row may remain: ${(err as Error).message}` });
       }
+      await logDelete("info", `Delete row ${id}: deleted`);
       return NextResponse.json({ id, filePath: row.filePath, deleted: true, deleted_leaf: true });
     }
     if (!st.isSymbolicLink()) {
+      await logDelete("warn", `Delete row ${id}: refused — path is not a symlink`);
       return NextResponse.json(
         { error: "Path is not a symlink; refusing to delete" },
         { status: 409 },
@@ -91,6 +110,7 @@ export async function POST(
     }
     identity = { dev: st.dev, ino: st.ino, target: await readlink(row.filePath) };
     if (!(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity))) {
+      await logDelete("warn", `Delete row ${id}: refused — path authorization changed`);
       return NextResponse.json({ error: "Path authorization changed; refusing to delete" }, { status: 409 });
     }
     // Probe the target with ffprobe — if it returns packets, the
@@ -98,15 +118,18 @@ export async function POST(
     // missing, corrupt, mount returns headers but not bytes), proceed.
     const probe = await probeFileReadable(row.filePath, 10);
     if (probe.ok) {
+      await logDelete("warn", `Delete row ${id}: refused — symlink target is playable`);
       return NextResponse.json(
         { error: `Symlink target is playable (${probe.packets} packets); refusing to delete` },
         { status: 409 },
       );
     }
     if (!(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity))) {
+      await logDelete("warn", `Delete row ${id}: refused — path authorization changed`);
       return NextResponse.json({ error: "Path authorization changed; refusing to delete" }, { status: 409 });
     }
   } catch (err) {
+    await logDelete("error", `Delete row ${id}: failed — safety check operation failed`);
     return NextResponse.json(
       { error: `Safety check failed: ${(err as Error).message}` },
       { status: 500 },
@@ -115,10 +138,12 @@ export async function POST(
 
   try {
     if (!(await sameAuthorizedLink(row.filePath, activeScanPath, trustedDeleteRoot, identity!))) {
+      await logDelete("warn", `Delete row ${id}: refused — path authorization changed`);
       return NextResponse.json({ error: "Path authorization changed; refusing to delete" }, { status: 409 });
     }
     await rm(row.filePath, { force: true });
   } catch (err) {
+    await logDelete("error", `Delete row ${id}: failed — symlink could not be removed`);
     return NextResponse.json(
       { error: `Failed to remove symlink: ${(err as Error).message}` },
       { status: 500 },
@@ -128,6 +153,7 @@ export async function POST(
   try {
     await deleteFileCheckRow(id);
   } catch (err) {
+    await logDelete("warn", `Delete row ${id}: partial — symlink removed, database row cleanup failed`);
     // Symlink is gone but row remains — log and continue.
     console.error(`Deleted symlink ${row.filePath} but failed to delete row ${id}: ${(err as Error).message}`);
     return NextResponse.json({
@@ -136,6 +162,7 @@ export async function POST(
     });
   }
 
+  await logDelete("info", `Delete row ${id}: deleted`);
   return NextResponse.json({ id, filePath: row.filePath, deleted: true });
 }
 

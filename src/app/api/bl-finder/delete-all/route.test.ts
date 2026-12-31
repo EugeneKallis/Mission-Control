@@ -20,7 +20,8 @@ import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
 import * as blFinderSecurity from "@/lib/bl-finder-security";
-mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
+let deniedRequest = false;
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => deniedRequest ? new Response("denied", { status: 401 }) : null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 let tmpDir: string;
@@ -31,6 +32,7 @@ let mockProbeResult: {
   error?: string;
   elapsedMs: number;
 };
+let probeResults: typeof mockProbeResult[] = [];
 let afterProbe: (() => Promise<void>) | null = null;
 let zurgAvailable = true;
 
@@ -38,13 +40,15 @@ beforeAll(async () => {
   testDB = await makeTestDB();
   mock.module("@/lib/db", () => ({ db: testDB.db }));
   mock.module("@/lib/broken-link", () => ({
-    probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
+    probeFileReadable: async () => { const result = probeResults.shift() ?? mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
   mock.module("@/lib/media-dependency-breaker", () => ({ probeZurgAvailability: async () => zurgAvailable }));
 });
 
 beforeEach(async () => {
+  deniedRequest = false;
   afterProbe = null;
+  probeResults = [];
   zurgAvailable = true;
   await testDB.db.fileCheck.deleteMany();
   await testDB.db.setting.deleteMany();
@@ -121,6 +125,53 @@ function callDeleteAll(body: Record<string, unknown> = {}) {
 }
 
 describe("POST /api/bl-finder/delete-all", () => {
+  test("persists a safe bulk summary with bounded refusal reasons", async () => {
+    const good = await createBrokenSymlink("logged-good.mkv");
+    const recovered = await createHealthySymlink("logged-recovered.mkv");
+    const goodRow = await seed({ filePath: good });
+    const refusedRow = await seed({ filePath: recovered });
+    probeResults = [
+      { ok: false, packets: 0, elapsedMs: 1 },
+      { ok: true, packets: 2, elapsedMs: 1 },
+    ];
+    const res = await callDeleteAll();
+    expect(status(res)).toBe(200);
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    const entries = await getBlFinderLog();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].level).toBe("warn");
+    expect(entries[0].msg).toContain("Delete All: 1 deleted, 1 not deleted");
+    expect(entries[0].msg).toContain(`row ${refusedRow.id}`);
+    expect(entries[0].msg).toContain("playable");
+    expect(entries[0].msg).not.toContain(good);
+    expect(entries[0].msg).not.toContain(recovered);
+  });
+
+  test("logs zero matches once and omits unauthorized requests", async () => {
+    await callDeleteAll();
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    expect((await getBlFinderLog())[0]?.msg).toContain("Delete All: no matching rows");
+    expect((await getBlFinderLog())[0]?.level).toBe("info");
+    await testDB.db.setting.deleteMany({ where: { key: "blfinder_log" } });
+    deniedRequest = true;
+    expect(status(await callDeleteAll())).toBe(401);
+    expect(await getBlFinderLog()).toHaveLength(0);
+  });
+
+  test("classifies unlink failures without inspecting raw error text", async () => {
+    const names = ["playable-name.mkv", "ordinary-name.mkv"];
+    const rows = [];
+    for (const name of names) rows.push(await seed({ filePath: join(tmpDir, name) }));
+    // Missing filesystem entries produce ENOENT; category must remain the same
+    // even when the path text itself resembles another known reason.
+    await callDeleteAll();
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    const entry = (await getBlFinderLog())[0];
+    expect(entry?.level).toBe("error");
+    expect(entry?.msg).toContain(`row ${rows[0].id}: safety check operation failed`);
+    expect(entry?.msg).not.toContain("path is not a symlink");
+    expect(entry?.msg).not.toContain("playable-name");
+  });
   test("refuses unlink if a broken symlink was replaced during the probe", async () => {
     const linkPath = await createBrokenSymlink("replacement.mkv");
     await seed({ filePath: linkPath });

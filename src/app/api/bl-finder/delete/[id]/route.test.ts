@@ -21,7 +21,8 @@ import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
 import * as blFinderSecurity from "@/lib/bl-finder-security";
-mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
+let deniedRequest = false;
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => deniedRequest ? new Response("denied", { status: 401 }) : null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 let tmpDir: string;
@@ -44,6 +45,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  deniedRequest = false;
   afterProbe = null;
   mockProbeResult = {
     ok: false,
@@ -55,6 +57,7 @@ beforeEach(() => {
 
 beforeEach(async () => {
   await testDB.db.fileCheck.deleteMany();
+  await testDB.db.setting.deleteMany({ where: { key: "blfinder_log" } });
   tmpDir = await mkdtemp(join(tmpdir(), "blf-delete-"));
   previousSpecialPath = process.env.SPECIAL_MEDIA_PATH;
   process.env.SPECIAL_MEDIA_PATH = tmpDir;
@@ -90,9 +93,39 @@ function callDelete(id: number | string) {
 }
 
 describe("POST /api/bl-finder/delete/[id]", () => {
+  test("persists one safe entry for a successful delete", async () => {
+    const f = join(tmpDir, "logged-success.mkv");
+    await writeFile(f, "");
+    const row = await seed({ filePath: f });
+    await callDelete(row.id);
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    const entries = await getBlFinderLog();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].level).toBe("info");
+    expect(entries[0].msg).toContain(`Delete row ${row.id}: deleted`);
+    expect(entries[0].msg).not.toContain(f);
+  });
+
+  test("persists an actionable safe refusal and does not log unauthorized requests", async () => {
+    const row = await seed({ filePath: "/not-used.mkv", status: "ok" });
+    const refused = await callDelete(row.id);
+    expect(status(refused)).toBe(409);
+    let { getBlFinderLog } = await import("@/lib/db/queries");
+    const refusal = (await getBlFinderLog())[0];
+    expect(refusal?.level).toBe("warn");
+    expect(refusal?.msg).toContain("row status is not broken");
+    await testDB.db.setting.deleteMany({ where: { key: "blfinder_log" } });
+    deniedRequest = true;
+    expect(status(await callDelete(row.id))).toBe(401);
+    ({ getBlFinderLog } = await import("@/lib/db/queries"));
+    expect(await getBlFinderLog()).toHaveLength(0);
+  });
   test("rejects non-numeric id", async () => {
     const res = await callDelete("abc");
     expect(status(res)).toBe(400);
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    expect(await getBlFinderLog()).toHaveLength(1);
+    expect((await getBlFinderLog())[0]?.level).toBe("warn");
   });
 
   test("returns 404 for non-existent row", async () => {
@@ -145,6 +178,8 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     const res = await callDelete(row.id);
     expect(status(res)).toBe(409);
     expect((await lstat(linkPath)).isFile()).toBe(true);
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    expect((await getBlFinderLog())[0]?.msg).toContain("path authorization changed");
   });
 
   test("refuses to delete if the symlink target is playable (recovered)", async () => {
@@ -177,6 +212,26 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).toBeNull();
   });
 
+  test("logs a safe warning when file removal succeeds but row cleanup fails", async () => {
+    const f = join(tmpDir, "partial.mkv");
+    await writeFile(f, "");
+    const row = await seed({ filePath: f });
+    await testDB.db.$executeRawUnsafe(`CREATE TRIGGER fail_fixture_row_delete BEFORE DELETE ON "file_checks" WHEN OLD.id = ${row.id} BEGIN SELECT RAISE(ABORT, 'fixture cleanup failure'); END`);
+    try {
+      const res = await callDelete(row.id);
+      expect(status(res)).toBe(200);
+      const body = await jsonBody(res) as { row_remaining: boolean };
+      expect(body.row_remaining).toBe(true);
+      const { getBlFinderLog } = await import("@/lib/db/queries");
+      const entry = (await getBlFinderLog())[0];
+      expect(entry?.level).toBe("warn");
+      expect(entry?.msg).toContain("partial — file removed, database row cleanup failed");
+      expect(entry?.msg).not.toContain("fixture cleanup failure");
+    } finally {
+      await testDB.db.$executeRawUnsafe("DROP TRIGGER fail_fixture_row_delete");
+    }
+  });
+
   test("refuses a regular leaf when ffprobe reports it healthy", async () => {
     mockProbeResult = { ok: true, packets: 3, elapsedMs: 5 };
     const f = join(tmpDir, "healthy.mkv");
@@ -184,6 +239,8 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     const row = await seed({ filePath: f });
     expect(status(await callDelete(row.id))).toBe(409);
     expect((await lstat(f)).isFile()).toBe(true);
+    const { getBlFinderLog } = await import("@/lib/db/queries");
+    expect((await getBlFinderLog())[0]?.msg).toContain("probe was inconclusive");
   });
 
   test("refuses a regular leaf when ffprobe times out", async () => {
