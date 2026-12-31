@@ -283,16 +283,27 @@ describe("POST /api/bl-finder/delete-all", () => {
     expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
   });
 
-  test("refuses selections over 250 before deleting any file", async () => {
+  test("processes every eligible row above 250 and preserves a nonmatching row", async () => {
     const paths = await Promise.all(Array.from({ length: 251 }, async (_, i) => {
       const file = join(tmpDir, `limit-${i}.mkv`);
       await writeFile(file, "contents");
       return file;
     }));
     await testDB.db.fileCheck.createMany({ data: paths.map((filePath) => ({ filePath, status: "broken", mediaDir: "special" })) });
+    const outsideFilter = join(tmpDir, "healthy-row.mkv");
+    await writeFile(outsideFilter, "keep");
+    const preservedRow = await seed({ filePath: outsideFilter, status: "ok" });
+
     const res = await callDeleteAll();
-    expect(status(res)).toBe(409);
-    expect((await lstat(paths[0])).isFile()).toBe(true);
+    expect(status(res)).toBe(200);
+    const body = await jsonBody(res) as { deleted: number; total: number; results: { deleted: boolean }[] };
+    expect(body.total).toBe(251);
+    expect(body.deleted).toBe(251);
+    expect(body.results).toHaveLength(251);
+    expect(body.results.every((result) => result.deleted)).toBe(true);
+    for (const filePath of paths) await expect(lstat(filePath)).rejects.toThrow();
+    expect((await lstat(outsideFilter)).isFile()).toBe(true);
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: preservedRow.id } })).not.toBeNull();
   });
 
   test("skips non-broken rows", async () => {

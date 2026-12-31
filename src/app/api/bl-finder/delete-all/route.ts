@@ -65,18 +65,13 @@ export async function POST(request: NextRequest) {
 
   let rows;
   try {
-    rows = await listBrokenFileChecks({ mediaDir, search, scanPath: activeScanPath, take: 251 });
+    rows = await listBrokenFileChecks({ mediaDir, search, scanPath: activeScanPath });
   } catch (err) {
     await logDeleteAll("error", "Delete All: failed — broken rows could not be loaded");
     return NextResponse.json(
       { error: `Failed to query broken files: ${(err as Error).message}` },
       { status: 500 },
     );
-  }
-
-  if (rows.length > 250) {
-    await logDeleteAll("warn", `Delete All: rejected — selection exceeds 250 rows (${rows.length} found)`);
-    return NextResponse.json({ error: "Selection exceeds the 250 file limit; narrow the filters" }, { status: 409 });
   }
 
   if (rows.length === 0) {
