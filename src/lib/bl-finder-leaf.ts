@@ -21,7 +21,8 @@ export async function unlinkBrokenLeaf(
   };
   if (!(await stillBroken()) || !(await same())) throw new Error("Leaf changed or could not be verified");
   const result = await probe();
-  if (result.ok || result.error !== "no packets emitted in first 5s") throw new Error("File recovered or ffprobe could not confirm it is broken");
+  const ioError = result.error?.replaceAll("\r\n", "\n").replace(/\n$/, "") === `${path}: Input/output error`;
+  if (result.ok || (result.error !== "no packets emitted in first 5s" && !ioError)) throw new Error("File recovered or ffprobe could not confirm it is broken");
   if (!(await same()) || !(await stillBroken()) || !(await same())) throw new Error("Leaf changed, recovered, or could not be verified");
   await unlink(path);
 }

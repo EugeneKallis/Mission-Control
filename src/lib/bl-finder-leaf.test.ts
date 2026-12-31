@@ -16,6 +16,27 @@ describe("unlinkBrokenLeaf", () => {
     await expect(lstat(path)).rejects.toThrow();
   });
 
+  test("accepts an exact path-bound ffprobe I/O error", async () => {
+    dir = await mkdtemp(join(tmpdir(), "bl-leaf-"));
+    const path = join(dir, "file");
+    await writeFile(path, "x");
+    await unlinkBrokenLeaf(path, async () => true, async () => ({ ok: false, error: `${path}: Input/output error\r\n` }));
+    await expect(lstat(path)).rejects.toThrow();
+  });
+
+  test("rejects fake-path and mixed transient ffprobe errors", async () => {
+    dir = await mkdtemp(join(tmpdir(), "bl-leaf-"));
+    const path = join(dir, "file");
+    await writeFile(path, "x");
+    for (const error of [
+      `${path}.other: Input/output error`,
+      `${path}: Input/output error\n${path}: Connection timed out`,
+    ]) {
+      await expect(unlinkBrokenLeaf(path, async () => true, async () => ({ ok: false, error }))).rejects.toThrow();
+      expect((await lstat(path)).isFile()).toBe(true);
+    }
+  });
+
   test("fails closed when verification is inconclusive", async () => {
     dir = await mkdtemp(join(tmpdir(), "bl-leaf-"));
     const path = join(dir, "file");
