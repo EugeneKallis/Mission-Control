@@ -2,7 +2,7 @@
 /**
  * broken-link-checker — long-running media readability poller.
  *
- * Continuously probes media symlinks under MEDIA_BASE_PATH and records
+ * Continuously probes media files under the configured BL Finder scan path and records
  * the result in the `file_checks` table. The page at
  * `/database/bl-finder` reads the table; the worker doesn't need any
  * other process to be running.
@@ -31,7 +31,7 @@
 
 import { discoverFiles, probeFileReadable } from "@/lib/broken-link";
 import { isAuthorizedBlFinderFile, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
-import { checkMediaDependencies } from "@/lib/media-dependency-breaker";
+import { probeZurgAvailability } from "@/lib/media-dependency-breaker";
 import {
   getBlFinderConfig,
   getBlFinderStatus,
@@ -55,6 +55,7 @@ const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_TIMEOUT_S = 30;
 const DEFAULT_RECHECK_AGE_DAYS = 7;
 const DEFAULT_DISCOVER_INTERVAL_S = 30 * 60;
+const SCAN_PATH_VALIDATION_TIMEOUT_MS = 5_000;
 const INTER_FILE_DELAY_MS = 500; // be gentle on webdav
 
 export interface BlFinderPassResult {
@@ -197,16 +198,17 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
 
   let scanPath: string;
   try {
-    scanPath = await validateCurrentBlFinderPath(liveConfig.scanPath);
+    scanPath = await withTimeout(validateCurrentBlFinderPath(liveConfig.scanPath), SCAN_PATH_VALIDATION_TIMEOUT_MS);
   } catch (err) {
     result.error = `Invalid scan path: ${(err as Error).message}`;
     await setBlFinderStatus({ running: false, error: result.error }).catch(() => {});
     return result;
   }
 
-  const dependencyGuard = await checkMediaDependencies();
-  if (!dependencyGuard.allowed) {
-    result.error = `Paused for upstream incident: ${dependencyGuard.incident?.failures.map((failure) => failure.name).join(", ") || "recovering"}`;
+  let zurgAvailable = false;
+  try { zurgAvailable = await probeZurgAvailability(); } catch { /* fail closed */ }
+  if (!zurgAvailable) {
+    result.error = "Zurg unavailable";
     await setBlFinderStatus({ running: false, error: result.error }).catch(() => {});
     warn(result.error);
     return result;
@@ -326,6 +328,18 @@ export async function pollOnce(opts: PollOnceOptions): Promise<BlFinderPassResul
   }
 
   return result;
+}
+
+async function withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error("Scan path validation timed out")), timeoutMs); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**

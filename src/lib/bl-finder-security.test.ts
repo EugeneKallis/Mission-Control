@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
-import { isAllowedBlFinderRequest, isAuthorizedBlFinderFile, isStrictZurgDescendant, validateBlFinderPath } from "./bl-finder-security";
+import { findTrustedZurgMountRoot, isAllowedBlFinderRequest, isAuthorizedBlFinderFile, isStrictZurgDescendant, validateBlFinderPath } from "./bl-finder-security";
 
 let fixtureDir = "";
 afterEach(async () => { if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true }); });
@@ -59,16 +59,20 @@ describe("BL Finder host and origin boundary", () => {
   });
 
   test("accepts only descendants on the identified Zurg mount", () => {
-    const mountInfo = "42 1 0:9 / /mnt/zurg rw - fuse.rclone zurg-magic: rw\n";
-    expect(isStrictZurgDescendant("/mnt/zurg/special", mountInfo)).toBe(true);
-    expect(isStrictZurgDescendant("/mnt/zurg", mountInfo)).toBe(false);
-    expect(isStrictZurgDescendant("/mnt/zurg/../media", mountInfo)).toBe(false);
-    expect(isStrictZurgDescendant("/mnt/zurg/special/nested", `${mountInfo}43 1 0:10 / /mnt/zurg/special/nested rw - ext4 /dev/test rw\n`)).toBe(false);
-    expect(isStrictZurgDescendant("/mnt/zurg/special", `${mountInfo}43 1 0:10 / /mnt/zurg/special/nested rw - ext4 /dev/test rw\n`)).toBe(false);
-    expect(isStrictZurgDescendant("/mnt/zurg/special", `${mountInfo}43 1 0:11 / /mnt/zurg rw - ext4 /dev/other rw\n`)).toBe(false);
-    const escaped = String.raw`44 1 0:9 / /mnt/zurg\040folder rw - fuse.rclone zurg-magic: rw` + "\n";
-    expect(isStrictZurgDescendant("/mnt/zurg folder/special", escaped, "/mnt/zurg folder")).toBe(true);
-    expect(isStrictZurgDescendant("/mnt/zurg/special", "42 1 0:9 / /mnt/zurg rw - fuse.rclone other: rw\n")).toBe(false);
+    const root = join(tmpdir(), "fixture-zurg");
+    const scan = join(root, "special");
+    const mountInfo = `42 1 0:9 / ${root} rw - fuse.rclone zurg-magic: rw\n`;
+    expect(isStrictZurgDescendant(scan, mountInfo, root)).toBe(true);
+    expect(isStrictZurgDescendant(root, mountInfo, root)).toBe(false);
+    expect(isStrictZurgDescendant(join(root, "..", "outside"), mountInfo, root)).toBe(false);
+    const nested = join(scan, "nested");
+    expect(isStrictZurgDescendant(nested, `${mountInfo}43 1 0:10 / ${nested} rw - ext4 /dev/test rw\n`, root)).toBe(false);
+    expect(isStrictZurgDescendant(scan, `${mountInfo}43 1 0:10 / ${nested} rw - ext4 /dev/test rw\n`, root)).toBe(false);
+    expect(isStrictZurgDescendant(scan, `${mountInfo}43 1 0:11 / ${root} rw - ext4 /dev/other rw\n`, root)).toBe(false);
+    const escapedRoot = `${root} folder`;
+    const escaped = `44 1 0:9 / ${escapedRoot.replaceAll(" ", String.raw`\040`)} rw - fuse.rclone zurg-magic: rw\n`;
+    expect(isStrictZurgDescendant(join(escapedRoot, "special"), escaped, escapedRoot)).toBe(true);
+    expect(isStrictZurgDescendant(scan, `42 1 0:9 / ${root} rw - fuse.rclone other: rw\n`, root)).toBe(false);
   });
 
   test("accepts in-mount file links and rejects links and directory aliases outside it", async () => {
@@ -88,7 +92,7 @@ describe("BL Finder host and origin boundary", () => {
     await writeFile(join(mount, "other", "same-mount.mkv"), "fixture");
     await symlink(join(scan, "missing.mkv"), join(scan, "dangling.mkv"));
     const mountInfo = `42 1 0:9 / ${mount} rw - fuse.rclone zurg-magic: rw\n`;
-    const auth = { mountInfo, mountRoot: mount };
+    const auth = { mountInfo, trustedAnchor: scan };
     expect(await isAuthorizedBlFinderFile(join(scan, "inside.mkv"), scan, auth)).toBe(true);
     expect(await isAuthorizedBlFinderFile(join(scan, "inside-link.mkv"), scan, auth)).toBe(true);
     expect(await isAuthorizedBlFinderFile(join(scan, "outside-active.mkv"), scan, auth)).toBe(false);
@@ -106,9 +110,12 @@ describe("BL Finder host and origin boundary", () => {
     await mkdir(scan, { recursive: true });
     await mkdir(outside);
     const mountInfo = `42 1 0:9 / ${mount} rw - fuse.rclone zurg-magic: rw\n`;
-    expect(await validateBlFinderPath(scan, mountInfo, mount)).toBe(scan);
+    expect(findTrustedZurgMountRoot(scan, mountInfo)).toBe(mount);
+    expect(await validateBlFinderPath(scan, mountInfo, scan)).toBe(scan);
+    await expect(validateBlFinderPath(scan, `42 1 0:9 / ${mount} rw - fuse.rclone other: rw\n`, scan)).rejects.toThrow();
+    await expect(validateBlFinderPath(scan, `${mountInfo}43 1 0:10 / ${scan} rw - ext4 /dev/nested rw\n`, scan)).rejects.toThrow();
     await symlink(outside, join(mount, "alias"));
-    await expect(validateBlFinderPath(join(mount, "alias"), mountInfo, mount)).rejects.toThrow();
-    await expect(validateBlFinderPath(mount, mountInfo, mount)).rejects.toThrow();
+    await expect(validateBlFinderPath(join(mount, "alias"), mountInfo, scan)).rejects.toThrow();
+    await expect(validateBlFinderPath(mount, mountInfo, scan)).rejects.toThrow();
   });
 });

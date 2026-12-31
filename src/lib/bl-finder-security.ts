@@ -1,5 +1,18 @@
 import { lstat, realpath, readFile, readlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { getConfig } from "@/lib/config";
+
+interface MountEntry { point?: string; type?: string; source?: string }
+interface MountFixture { mountInfo: string; trustedAnchor: string }
+
+function parseMountInfo(mountInfo: string): MountEntry[] {
+  const decode = (value: string | undefined) => value?.replace(/\\(040|011|012|134)/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+  return mountInfo.split("\n").map((line) => {
+    const fields = line.trim().split(/\s+/);
+    const separator = fields.indexOf("-");
+    return { point: decode(fields[4]), type: fields[separator + 1], source: decode(fields[separator + 2]) };
+  });
+}
 
 export function isAllowedBlFinderRequest(request: Request): boolean {
   const host = request.headers.get("host");
@@ -35,14 +48,15 @@ export async function requireBlFinderRequest(request: Request): Promise<Response
 }
 
 export async function validateCurrentBlFinderPath(candidate: string): Promise<string> {
-  return validateBlFinderPath(candidate, await readFile("/proc/self/mountinfo", "utf8"));
+  return validateBlFinderPath(candidate, await readFile("/proc/self/mountinfo", "utf8"), getConfig().specialMediaPath);
 }
 
-export async function isAuthorizedBlFinderFile(filePath: string, scanRoot: string, fixture?: { mountInfo: string; mountRoot: string }): Promise<boolean> {
+export async function isAuthorizedBlFinderFile(filePath: string, scanRoot: string, fixture?: MountFixture): Promise<boolean> {
   try {
     if (filePath !== resolve(filePath)) return false;
     const mountInfo = fixture?.mountInfo ?? await readFile("/proc/self/mountinfo", "utf8");
-    const mountRoot = fixture?.mountRoot ?? "/mnt/zurg";
+    const trustedAnchor = fixture?.trustedAnchor ?? getConfig().specialMediaPath;
+    const mountRoot = findTrustedZurgMountRoot(trustedAnchor, mountInfo);
     if (!isStrictZurgDescendant(scanRoot, mountInfo, mountRoot)) return false;
     const rootInfo = await lstat(scanRoot);
     if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || await realpath(scanRoot) !== scanRoot) return false;
@@ -72,11 +86,12 @@ export async function isAuthorizedBlFinderFile(filePath: string, scanRoot: strin
   }
 }
 
-export async function isAuthorizedBlFinderDirectory(dirPath: string, scanRoot: string, fixture?: { mountInfo: string; mountRoot: string }): Promise<boolean> {
+export async function isAuthorizedBlFinderDirectory(dirPath: string, scanRoot: string, fixture?: MountFixture): Promise<boolean> {
   try {
     if (dirPath !== resolve(dirPath)) return false;
     const mountInfo = fixture?.mountInfo ?? await readFile("/proc/self/mountinfo", "utf8");
-    const mountRoot = fixture?.mountRoot ?? "/mnt/zurg";
+    const trustedAnchor = fixture?.trustedAnchor ?? getConfig().specialMediaPath;
+    const mountRoot = findTrustedZurgMountRoot(trustedAnchor, mountInfo);
     const rel = relative(scanRoot, dirPath);
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || !isStrictZurgDescendant(scanRoot, mountInfo, mountRoot) || !isStrictZurgDescendant(dirPath, mountInfo, mountRoot)) return false;
     let current = scanRoot;
@@ -91,20 +106,30 @@ export async function isAuthorizedBlFinderDirectory(dirPath: string, scanRoot: s
   } catch { return false; }
 }
 
-export function isStrictZurgDescendant(candidate: string, mountInfo: string, root = "/mnt/zurg"): boolean {
+export function isStrictZurgDescendant(candidate: string, mountInfo: string, root: string): boolean {
   if (!isAbsolute(candidate) || candidate !== resolve(candidate) || candidate.includes("\0")) return false;
   const rel = relative(root, candidate);
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
-  const decode = (value: string | undefined) => value?.replace(/\\(040|011|012|134)/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
-  const mounts = mountInfo.split("\n").map((line) => {
-    const fields = line.trim().split(/\s+/);
-    const separator = fields.indexOf("-");
-    return { point: decode(fields[4]), type: fields[separator + 1], source: decode(fields[separator + 2]) };
-  });
+  const mounts = parseMountInfo(mountInfo);
   const rootMounts = mounts.filter((m) => m.point === root);
   if (rootMounts.length !== 1 || rootMounts[0].type !== "fuse.rclone" || rootMounts[0].source !== "zurg-magic:") return false;
   return !mounts.some((m) => m.point && m.point !== root && m.point.startsWith(`${root}/`) &&
     (candidate === m.point || candidate.startsWith(`${m.point}/`) || m.point.startsWith(`${candidate}/`)));
+}
+
+export function findTrustedZurgMountRoot(trustedAnchor: string, mountInfo: string): string {
+  if (!isAbsolute(trustedAnchor)) throw new Error("Trusted special-media path must be absolute");
+  const anchor = resolve(trustedAnchor);
+  const mounts = parseMountInfo(mountInfo);
+  const roots = mounts.filter((mount) => mount.point && mount.type === "fuse.rclone" && mount.source === "zurg-magic:" && isPathWithin(mount.point, anchor));
+  if (roots.length !== 1) throw new Error("Trusted special-media path is not under one Zurg mount");
+  const root = roots[0].point!;
+  if (mounts.filter((mount) => mount.point === root).length !== 1) throw new Error("Zurg mount is stacked or ambiguous");
+  if (mounts.some((mount) => mount.point && mount.point !== root && isPathWithin(root, mount.point) &&
+    (mount.point === anchor || isPathWithin(mount.point, anchor)))) {
+    throw new Error("Trusted special-media path crosses a nested mount");
+  }
+  return root;
 }
 
 function isPathWithin(root: string, candidate: string): boolean {
@@ -112,17 +137,25 @@ function isPathWithin(root: string, candidate: string): boolean {
   return !!rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-export async function validateBlFinderPath(candidate: string, mountInfo: string, mount = "/mnt/zurg"): Promise<string> {
+export async function validateBlFinderPath(candidate: string, mountInfo: string, trustedAnchor: string): Promise<string> {
+  const mount = findTrustedZurgMountRoot(trustedAnchor, mountInfo);
   if (!isStrictZurgDescendant(candidate, mountInfo, mount)) throw new Error("Path must be a strict descendant of the Zurg mount");
   const normalized = resolve(candidate);
-  const parts = relative(mount, normalized).split(sep);
+  await validateRealDirectory(resolve(trustedAnchor), mount);
+  await validateRealDirectory(normalized, mount);
+  return normalized;
+}
+
+async function validateRealDirectory(candidate: string, mount: string): Promise<void> {
+  if (!isPathWithin(mount, candidate) || candidate !== resolve(candidate)) throw new Error("Path must be a strict descendant of the trusted mount");
+  const parts = relative(mount, candidate).split(sep);
   let current = mount;
+  const rootInfo = await lstat(mount);
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || await realpath(mount) !== mount) throw new Error("Mount root is not canonical");
   for (const part of parts) {
     current = resolve(current, part);
     const info = await lstat(current);
     if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("Path and parent directories must be real directories");
   }
-  const canonical = await realpath(normalized);
-  if (canonical !== normalized || dirname(canonical) === canonical) throw new Error("Path is not canonical");
-  return canonical;
+  if (await realpath(candidate) !== candidate) throw new Error("Path is not canonical");
 }

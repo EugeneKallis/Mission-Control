@@ -13,7 +13,7 @@ const config: BlFinderConfig = {
   recheckAgeDays: 7,
   discoverIntervalSec: 1800,
   mediaDirs: ["special"],
-  scanPath: "/mnt/zurg/special",
+  scanPath: "/fixture/alternate-zurg/special",
 };
 
 describe("BL Finder config bar", () => {
@@ -23,14 +23,14 @@ describe("BL Finder config bar", () => {
     let sent: unknown;
     const blFinderFetch = async (_url: string, init?: RequestInit) => {
       sent = JSON.parse(String(init?.body));
-      return Response.json({ config: { ...config, scanPath: "/mnt/zurg/special/test" } });
+      return Response.json({ config: { ...config, scanPath: "/fixture/alternate-zurg/special/test" } });
     };
     render(<BlFinderConfigBar config={config} onSaved={saved} blFinderFetch={blFinderFetch} />);
     const field = screen.getByLabelText("Scan path (Zurg)");
     await userEvent.clear(field);
-    await userEvent.type(field, "/mnt/zurg/special/test");
+    await userEvent.type(field, "/fixture/alternate-zurg/special/test");
     await userEvent.click(screen.getByRole("button", { name: /Save/ }));
-    expect((sent as BlFinderConfig).scanPath).toBe("/mnt/zurg/special/test");
+    expect((sent as BlFinderConfig).scanPath).toBe("/fixture/alternate-zurg/special/test");
     expect(saved).toHaveBeenCalled();
   });
 });

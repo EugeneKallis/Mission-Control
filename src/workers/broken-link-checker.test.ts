@@ -21,7 +21,8 @@ import { makeTestDB, type TestDB } from "@/lib/db/test-helpers";
 let testDB: TestDB;
 let probeFileReadableMock: ReturnType<typeof mock>;
 let discoverFilesMock: ReturnType<typeof mock>;
-let dependencyGuardMock: ReturnType<typeof mock>;
+let zurgProbeMock: ReturnType<typeof mock>;
+let pathValidationMock: ReturnType<typeof mock>;
 
 // ── Mock @/lib/broken-link so the test doesn't spawn ffprobe or walk the
 //    real filesystem. We keep the rest of the module shape so future
@@ -40,11 +41,11 @@ const brokenLinkMockState = {
 
 mock.module("@/lib/broken-link", () => brokenLinkMockState);
 mock.module("@/lib/bl-finder-security", () => ({
-  validateCurrentBlFinderPath: async (path: string) => path,
+  validateCurrentBlFinderPath: (...args: unknown[]) => pathValidationMock(...args),
   isAuthorizedBlFinderFile: async () => true,
 }));
 mock.module("@/lib/media-dependency-breaker", () => ({
-  checkMediaDependencies: (...args: unknown[]) => dependencyGuardMock(...args),
+  probeZurgAvailability: (...args: unknown[]) => zurgProbeMock(...args),
 }));
 
 beforeAll(async () => {
@@ -71,7 +72,8 @@ beforeEach(async () => {
   }));
   // Default discover: no files (tests can override).
   discoverFilesMock = mock(async () => []);
-  dependencyGuardMock = mock(async () => ({ allowed: true, incident: null }));
+  zurgProbeMock = mock(async () => true);
+  pathValidationMock = mock(async (path: string) => path);
 });
 
 async function loadWorker() {
@@ -102,34 +104,40 @@ async function seedRow(p: { filePath: string; status?: string; lastChecked?: Dat
 }
 
 describe("pollOnce", () => {
-  test("upstream incident leaves individual failure counts untouched", async () => {
+  test("fails closed when the trusted Zurg mount is unavailable", async () => {
     await seedRow({ filePath: "/m/a.mkv" });
-    dependencyGuardMock = mock(async () => ({
-      allowed: false,
-      incident: {
-        failures: [{ id: "nfs", name: "NFS media", detail: "Mount unavailable" }],
-      },
-    }));
-
+    pathValidationMock = mock(async () => { throw new Error("fixture Zurg mount unavailable"); });
     const { pollOnce } = await loadWorker();
-    const result = await pollOnce(defaultOpts);
-
+    const result = await pollOnce({ ...defaultOpts, forceDiscover: true });
     expect(result.checked).toBe(0);
+    expect(result.error).toContain("Invalid scan path");
     expect(probeFileReadableMock.mock.calls).toHaveLength(0);
-    const row = await testDB.db.fileCheck.findFirstOrThrow();
-    expect(row.status).toBe("pending");
-    expect(row.brokenCount).toBe(0);
+    expect(discoverFilesMock.mock.calls).toHaveLength(0);
   });
 
-  test("discovery: upserts each seed", async () => {
+  test("pauses before discovery and file probing when Zurg is unavailable", async () => {
+    await seedRow({ filePath: "/m/a.mkv" });
+    zurgProbeMock = mock(async () => false);
+    const { pollOnce } = await loadWorker();
+    const result = await pollOnce({ ...defaultOpts, forceDiscover: true });
+    expect(result.error).toBe("Zurg unavailable");
+    expect(discoverFilesMock.mock.calls).toHaveLength(0);
+    expect(probeFileReadableMock.mock.calls).toHaveLength(0);
+    expect((await testDB.db.fileCheck.findFirstOrThrow()).status).toBe("pending");
+  });
+
+  test("discovers the configured alternate path without the legacy media guard", async () => {
+    const scanPath = "/fixture/alternate-zurg/selected";
+    await testDB.db.setting.create({ data: { key: "blfinder_config", value: JSON.stringify({ enabled: true, scanPath }) } });
     discoverFilesMock = mock(async () => [
-      { filePath: "/mnt/zurg/special/a.mkv", mediaDir: "special", fileSize: 100 },
-      { filePath: "/mnt/zurg/special/b.mp4", mediaDir: "special", fileSize: 200 },
+      { filePath: `${scanPath}/a.mkv`, mediaDir: "selected", fileSize: 100 },
+      { filePath: `${scanPath}/b.mp4`, mediaDir: "selected", fileSize: 200 },
     ]);
     const { pollOnce } = await loadWorker();
     const result = await pollOnce({ ...defaultOpts, forceDiscover: true });
     expect(result.discovered).toBe(2);
-    expect(discoverFilesMock.mock.calls[0]?.[0]).toMatchObject({ basePath: "/mnt/zurg", mediaDirs: ["special"] });
+    expect(zurgProbeMock.mock.calls).toHaveLength(1);
+    expect(discoverFilesMock.mock.calls[0]?.[0]).toMatchObject({ basePath: "/fixture/alternate-zurg", mediaDirs: ["selected"] });
     const rows = await testDB.db.fileCheck.findMany({ orderBy: { filePath: "asc" } });
     expect(rows).toHaveLength(2);
     expect(rows[0].filePath).toContain("a.mkv");
@@ -310,6 +318,8 @@ describe("pollOnce", () => {
     expect(result.discovered).toBe(0);
     // The probe was never called.
     expect(probeFileReadableMock.mock.calls).toHaveLength(0);
+    expect(pathValidationMock.mock.calls).toHaveLength(0);
+    expect(zurgProbeMock.mock.calls).toHaveLength(0);
   });
 
   test("does not run a forced pass when disabled", async () => {
@@ -331,5 +341,7 @@ describe("pollOnce", () => {
     expect(result.checked).toBe(0);
     expect(discoverFilesMock.mock.calls).toHaveLength(0);
     expect(probeFileReadableMock.mock.calls).toHaveLength(0);
+    expect(pathValidationMock.mock.calls).toHaveLength(0);
+    expect(zurgProbeMock.mock.calls).toHaveLength(0);
   });
 });

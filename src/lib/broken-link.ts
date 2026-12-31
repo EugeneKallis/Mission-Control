@@ -187,7 +187,7 @@ export interface FileCheckSeed {
 }
 
 /**
- * Walk every configured media dir under MEDIA_BASE_PATH and yield one
+ * Walk every configured media dir under the supplied base path and yield one
  * `FileCheckSeed` per media symlink or regular media file. The walk uses
  * bounded concurrency so a large tree does not fork thousands of readdirs.
  *
@@ -200,7 +200,7 @@ export async function discoverFiles(opts?: {
   concurrency?: number;
   delayMs?: number;
   fixtureMountInfo?: string;
-  fixtureMountRoot?: string;
+  fixtureTrustedAnchor?: string;
   isPathCurrent?: () => Promise<boolean>;
 }): Promise<FileCheckSeed[]> {
   const cfg = getConfig();
@@ -219,7 +219,7 @@ export async function discoverFiles(opts?: {
       // Directory doesn't exist (common on dev machines) — skip.
       continue;
     }
-    await walkForMedia(root, dir, root, seeds, concurrency, delayMs, opts?.fixtureMountInfo, opts?.fixtureMountRoot, opts?.isPathCurrent);
+    await walkForMedia(root, dir, root, seeds, concurrency, delayMs, opts?.fixtureMountInfo, opts?.fixtureTrustedAnchor, opts?.isPathCurrent);
   }
   return seeds;
 }
@@ -232,11 +232,11 @@ async function walkForMedia(
   concurrency: number,
   delayMs: number,
   fixtureMountInfo?: string,
-  fixtureMountRoot?: string,
+  fixtureTrustedAnchor?: string,
   isPathCurrent?: () => Promise<boolean>,
 ): Promise<void> {
   if (isPathCurrent && !(await isPathCurrent())) return;
-  if (!(await isAuthorizedBlFinderDirectory(absDir, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
+  if (!(await isAuthorizedBlFinderDirectory(absDir, scanRoot, fixtureMountInfo && fixtureTrustedAnchor ? { mountInfo: fixtureMountInfo, trustedAnchor: fixtureTrustedAnchor } : undefined))) return;
   let entries: import("fs").Dirent[];
   try {
     entries = await readdir(absDir, { withFileTypes: true });
@@ -252,7 +252,7 @@ async function walkForMedia(
     if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
     const full = join(absDir, e.name);
     if (e.isSymbolicLink()) {
-      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
+      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureTrustedAnchor ? { mountInfo: fixtureMountInfo, trustedAnchor: fixtureTrustedAnchor } : undefined))) return;
       let target: string;
       try {
         target = await readlink(full);
@@ -275,10 +275,10 @@ async function walkForMedia(
         fileSize: size,
       });
     } else if (e.isFile() && isMedia(e.name)) {
-      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureMountRoot ? { mountInfo: fixtureMountInfo, mountRoot: fixtureMountRoot } : undefined))) return;
+      if (!(await isAuthorizedBlFinderFile(full, scanRoot, fixtureMountInfo && fixtureTrustedAnchor ? { mountInfo: fixtureMountInfo, trustedAnchor: fixtureTrustedAnchor } : undefined))) return;
       out.push({ filePath: toPosix(full), mediaDir, fileSize: (await stat(full)).size });
     } else if (e.isDirectory()) {
-      await walkForMedia(full, mediaDir, scanRoot, out, concurrency, delayMs, fixtureMountInfo, fixtureMountRoot, isPathCurrent);
+      await walkForMedia(full, mediaDir, scanRoot, out, concurrency, delayMs, fixtureMountInfo, fixtureTrustedAnchor, isPathCurrent);
     }
   }, concurrency);
 }

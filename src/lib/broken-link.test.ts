@@ -87,7 +87,7 @@ describe("discoverFiles (real temp tree)", () => {
       basePath: root,
       mediaDirs: ["movies", "special"],
       concurrency: 4,
-      fixtureMountRoot: dirname(root),
+      fixtureTrustedAnchor: root,
       fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
     });
 
@@ -118,7 +118,7 @@ describe("discoverFiles (real temp tree)", () => {
       basePath: root,
       mediaDirs: ["movies"],
       concurrency: 4,
-      fixtureMountRoot: dirname(root),
+      fixtureTrustedAnchor: root,
       fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
     });
 
@@ -134,7 +134,7 @@ describe("discoverFiles (real temp tree)", () => {
     const seeds = await discoverFiles({
       basePath: root,
       mediaDirs: ["movies"],
-      fixtureMountRoot: dirname(root),
+      fixtureTrustedAnchor: root,
       fixtureMountInfo: `42 1 0:9 / ${dirname(root)} rw - fuse.rclone zurg-magic: rw\n`,
       isPathCurrent: async () => ++checks < 2,
     });

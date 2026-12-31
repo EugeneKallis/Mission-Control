@@ -4,4 +4,4 @@ BL Finder accepts requests addressed exactly to `192.168.1.110:3000` or `scripts
 
 This boundary does not prove that a caller is on the home LAN. Actual LAN-only reachability is a separate deployment prerequisite. Do not expose the service to untrusted networks; no firewall or network changes are made here.
 
-BL Finder uses the current effective scan path, normally `/mnt/zurg/special`. A saved path is accepted only as a real directory strictly below the active `/mnt/zurg` mount identified as `fuse.rclone` / `zurg-magic:`. Rechecks are scoped to that path. Delete actions remain constrained to the original `SPECIAL_MEDIA_PATH` tree.
+BL Finder uses the effective configured scan path. The trusted mount root is derived from the server-side `SPECIAL_MEDIA_PATH` anchor and mount metadata; editable paths cannot choose that root. The active mount must be `fuse.rclone` with source `zurg-magic:`. Paths and file links stay within the selected scan path, and nested or ambiguous mounts fail closed. Delete actions remain constrained to the original `SPECIAL_MEDIA_PATH` tree.

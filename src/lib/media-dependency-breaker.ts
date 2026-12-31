@@ -55,6 +55,11 @@ async function probeHttp(url: string, apiKey: string): Promise<MediaDependencyPr
   }
 }
 
+export async function probeZurgAvailability(): Promise<boolean> {
+  const config = await resolveConfig();
+  return (await probeHttp(config.zurgUrl, config.zurgApiKey)).ok;
+}
+
 function decodeMountPath(value: string): string {
   return value.replace(/\\040/g, " ").replace(/\\011/g, "\t").replace(/\\134/g, "\\");
 }

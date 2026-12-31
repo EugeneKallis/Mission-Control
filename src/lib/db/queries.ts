@@ -994,7 +994,7 @@ export interface BlFinderConfig {
   scanPath: string;
 }
 
-export const DEFAULT_BLFINDER_CONFIG: BlFinderConfig = {
+export const DEFAULT_BLFINDER_CONFIG: Omit<BlFinderConfig, "scanPath"> = {
   enabled: true,
   intervalSec: 60,
   batchSize: 5,
@@ -1004,7 +1004,6 @@ export const DEFAULT_BLFINDER_CONFIG: BlFinderConfig = {
   discoverIntervalSec: 30 * 60,
   /** Hardcoded to special only. */
   mediaDirs: ["special"],
-  scanPath: "/mnt/zurg/special",
 };
 
 export async function getBlFinderConfig(): Promise<BlFinderConfig> {
