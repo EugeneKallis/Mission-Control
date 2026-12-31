@@ -11,13 +11,19 @@
  */
 import { NextRequest } from "next/server";
 
-const headersFor = (_url: string, headers: Record<string, string> = {}) => headers;
+function directBlFinderRequest(request: NextRequest, url: string, method = "GET"): NextRequest {
+  if (url.includes("/api/bl-finder")) {
+    request.headers.set("host", "192.168.1.110:3000");
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") request.headers.set("origin", "http://192.168.1.110:3000");
+  }
+  return request;
+}
 
 /**
  * Build a NextRequest for GET.
  */
 export function getRequest(url: string = "/"): NextRequest {
-  return new NextRequest(`http://localhost${url}`, { headers: headersFor(url) });
+  return directBlFinderRequest(new NextRequest(`http://localhost${url}`), url);
 }
 
 /**
@@ -32,19 +38,19 @@ export function jsonRequest(
   // (no `null` for signal). Cast to satisfy both.
   const init = {
     method,
-    headers: headersFor(url, { "content-type": "application/json" }),
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     // Bun's fetch needs duplex for streaming bodies.
     duplex: "half",
   } as unknown as ConstructorParameters<typeof NextRequest>[1];
-  return new NextRequest(`http://localhost${url}`, init);
+  return directBlFinderRequest(new NextRequest(`http://localhost${url}`, init), url, method);
 }
 
 /**
  * Build a NextRequest for DELETE.
  */
 export function deleteRequest(url: string): NextRequest {
-  return new NextRequest(`http://localhost${url}`, { method: "DELETE", headers: headersFor(url) });
+  return directBlFinderRequest(new NextRequest(`http://localhost${url}`, { method: "DELETE" }), url, "DELETE");
 }
 
 /**

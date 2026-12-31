@@ -8,42 +8,50 @@ import { isAllowedBlFinderRequest, isAuthorizedBlFinderFile, isStrictZurgDescend
 let fixtureDir = "";
 afterEach(async () => { if (fixtureDir) await rm(fixtureDir, { recursive: true, force: true }); });
 
+function boundaryRequest(url: string, method: string, headers: Record<string, string> = {}) {
+  const request = new NextRequest(url, { method });
+  for (const [name, value] of Object.entries(headers)) request.headers.set(name, value);
+  return request;
+}
+
 describe("BL Finder host and origin boundary", () => {
+  test("uses the approved Host when Next supplies an internal request URL", () => {
+    const request = boundaryRequest("http://next-internal:3000/api/bl-finder/trigger-scan", "POST", {
+      host: "192.168.1.110:3000", origin: "http://192.168.1.110:3000",
+    });
+    expect(isAllowedBlFinderRequest(request)).toBe(true);
+  });
+
   test("allows the explicit direct-LAN authorities without credentials", () => {
-    expect(isAllowedBlFinderRequest(new NextRequest("http://192.168.1.110:3000/api/bl-finder"))).toBe(true);
-    expect(isAllowedBlFinderRequest(new NextRequest("http://scripts.lan:3000/api/bl-finder"))).toBe(true);
+    expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api/bl-finder", "GET", { host: "192.168.1.110:3000" }))).toBe(true);
+    expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api/bl-finder", "GET", { host: "scripts.lan:3000" }))).toBe(true);
   });
 
   test("rejects unapproved hosts and ignores forwarded identity claims", () => {
-    expect(isAllowedBlFinderRequest(new NextRequest("http://localhost:3000/api/bl-finder", { headers: { "x-forwarded-for": "192.168.1.110" } }))).toBe(false);
+    expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api/bl-finder", "GET", { host: "evil.lan:3000", "x-forwarded-for": "192.168.1.110" }))).toBe(false);
+    expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api/bl-finder", "GET", { host: "192.168.1.110:3000/path" }))).toBe(false);
   });
 
   test("requires an exact same-origin Origin for mutations", () => {
-    const url = "http://192.168.1.110:3000/api/bl-finder/trigger-scan";
-    const sameOriginMutation = new NextRequest(url, { method: "POST" });
-    sameOriginMutation.headers.set("origin", "http://192.168.1.110:3000");
-    expect(isAllowedBlFinderRequest(sameOriginMutation)).toBe(true);
-    expect(isAllowedBlFinderRequest(new NextRequest(url, { method: "POST" }))).toBe(false);
-    const mismatchedMutation = new NextRequest(url, { method: "POST" });
-    mismatchedMutation.headers.set("origin", "http://scripts.lan:3000");
-    expect(isAllowedBlFinderRequest(mismatchedMutation)).toBe(false);
-    const mismatchedRead = new NextRequest("http://192.168.1.110:3000/api");
-    mismatchedRead.headers.set("origin", "http://scripts.lan:3000");
-    expect(isAllowedBlFinderRequest(mismatchedRead)).toBe(false);
+    const url = "http://next-internal:3000/api/bl-finder/trigger-scan";
+    const host = "192.168.1.110:3000";
+    expect(isAllowedBlFinderRequest(boundaryRequest(url, "POST", { host, origin: `http://${host}` }))).toBe(true);
+    expect(isAllowedBlFinderRequest(boundaryRequest(url, "POST", { host }))).toBe(false);
+    expect(isAllowedBlFinderRequest(boundaryRequest(url, "POST", { host, origin: "http://scripts.lan:3000" }))).toBe(false);
+    expect(isAllowedBlFinderRequest(boundaryRequest(url, "GET", { host, origin: "http://scripts.lan:3000" }))).toBe(false);
   });
 
   test("rejects bad fetch-site values and allows explicitly configured exact authorities", () => {
     const previous = process.env.BL_FINDER_ALLOWED_AUTHORITIES;
     try {
-      const crossSite = new NextRequest("http://192.168.1.110:3000/api");
-      crossSite.headers.set("sec-fetch-site", "cross-site");
+      const host = "192.168.1.110:3000";
+      const crossSite = boundaryRequest("http://next-internal/api", "GET", { host, "sec-fetch-site": "cross-site" });
       expect(isAllowedBlFinderRequest(crossSite)).toBe(false);
-      const sameSite = new NextRequest("http://192.168.1.110:3000/api");
-      sameSite.headers.set("sec-fetch-site", "same-site");
+      const sameSite = boundaryRequest("http://next-internal/api", "GET", { host, "sec-fetch-site": "same-site" });
       expect(isAllowedBlFinderRequest(sameSite)).toBe(false);
       process.env.BL_FINDER_ALLOWED_AUTHORITIES = "mc.lan:3000";
-      expect(isAllowedBlFinderRequest(new NextRequest("http://mc.lan:3000/api"))).toBe(true);
-      expect(isAllowedBlFinderRequest(new NextRequest("http://sub.mc.lan:3000/api"))).toBe(false);
+      expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api", "GET", { host: "mc.lan:3000" }))).toBe(true);
+      expect(isAllowedBlFinderRequest(boundaryRequest("http://next-internal/api", "GET", { host: "sub.mc.lan:3000" }))).toBe(false);
     } finally {
       if (previous === undefined) delete process.env.BL_FINDER_ALLOWED_AUTHORITIES;
       else process.env.BL_FINDER_ALLOWED_AUTHORITIES = previous;

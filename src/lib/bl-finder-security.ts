@@ -2,13 +2,15 @@ import { lstat, realpath, readFile, readlink } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export function isAllowedBlFinderRequest(request: Request): boolean {
-  let url: URL;
-  try { url = new URL(request.url); } catch { return false; }
+  const host = request.headers.get("host");
+  if (!host || !isCanonicalAuthority(host)) return false;
   const authorities = new Set(["192.168.1.110:3000", "scripts.lan:3000"]);
   for (const authority of (process.env.BL_FINDER_ALLOWED_AUTHORITIES ?? "").split(",")) {
-    if (authority.trim()) authorities.add(authority.trim().toLowerCase());
+    const configured = authority.trim().toLowerCase();
+    if (configured && isCanonicalAuthority(configured)) authorities.add(configured);
   }
-  if (!authorities.has(url.host.toLowerCase())) return false;
+  const canonicalHost = host.toLowerCase();
+  if (!authorities.has(canonicalHost)) return false;
 
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
@@ -16,7 +18,15 @@ export function isAllowedBlFinderRequest(request: Request): boolean {
   const origin = request.headers.get("origin");
   const safe = request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS";
   if (!origin) return safe;
-  try { return new URL(origin).origin === url.origin; } catch { return false; }
+  return origin === `http://${canonicalHost}`;
+}
+
+function isCanonicalAuthority(authority: string): boolean {
+  if (authority !== authority.trim() || /[\s/@?#\\]/.test(authority)) return false;
+  try {
+    const url = new URL(`http://${authority}`);
+    return url.host.toLowerCase() === authority.toLowerCase() && !url.username && !url.password && url.pathname === "/";
+  } catch { return false; }
 }
 
 export async function requireBlFinderRequest(request: Request): Promise<Response | null> {
