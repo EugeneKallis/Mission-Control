@@ -1,11 +1,18 @@
 import { lstat, realpath, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
+export class LeafProbeRefusedError extends Error {
+  constructor(readonly probeError: string | undefined) {
+    super("File recovered or ffprobe could not confirm it is broken");
+  }
+}
+
 /** Remove one exact regular leaf after checking that its parent and leaf stayed put. */
 export async function unlinkBrokenLeaf(
   path: string,
   stillBroken: () => Promise<boolean>,
   probe: () => Promise<{ ok: boolean; error?: string }>,
+  allowRepeatTimeout = false,
 ): Promise<void> {
   const parentPath = dirname(path);
   const parent = await lstat(parentPath);
@@ -22,7 +29,9 @@ export async function unlinkBrokenLeaf(
   if (!(await stillBroken()) || !(await same())) throw new Error("Leaf changed or could not be verified");
   const result = await probe();
   const ioError = result.error?.replaceAll("\r\n", "\n").replace(/\n$/, "") === `${path}: Input/output error`;
-  if (result.ok || (result.error !== "no packets emitted in first 5s" && !ioError)) throw new Error("File recovered or ffprobe could not confirm it is broken");
   if (!(await same()) || !(await stillBroken()) || !(await same())) throw new Error("Leaf changed, recovered, or could not be verified");
+  if (result.ok || (result.error !== "no packets emitted in first 5s" && !ioError && !(allowRepeatTimeout && result.error === "timeout after 10s"))) {
+    throw new LeafProbeRefusedError(result.error);
+  }
   await unlink(path);
 }

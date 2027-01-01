@@ -266,6 +266,17 @@ describe("POST /api/bl-finder/delete-all", () => {
     expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
   });
 
+  test("bulk never accepts the single-file timeout override", async () => {
+    mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    const file = join(tmpDir, "bulk-timeout.mkv");
+    await writeFile(file, "contents");
+    const row = await seed({ filePath: file });
+    const res = await callDeleteAll({ deleteAnyway: true, filePath: file, errorMessage: "timeout after 30s" });
+    expect(status(res)).toBe(400);
+    expect((await lstat(file)).isFile()).toBe(true);
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
+  });
+
   test("reports regular-leaf outage skips while continuing symlink deletes", async () => {
     zurgAvailable = false;
     const regular = join(tmpDir, "outage.mkv");

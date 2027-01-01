@@ -47,6 +47,9 @@ export function BlFinderPage() {
   const recheckRequestedAtRef = useRef<number | null>(null);
 
   const [deleteCandidate, setDeleteCandidate] = useState<BlFinderRowType | null>(null);
+  const [timeoutDeleteCandidate, setTimeoutDeleteCandidate] = useState<BlFinderRowType | null>(null);
+  const [singleDeleteSending, setSingleDeleteSending] = useState(false);
+  const singleDeleteInFlight = useRef(false);
   const [deleteAllOpen, setDeleteAllOpen] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
 
@@ -309,19 +312,34 @@ export function BlFinderPage() {
     }
   }, [toast, fetchRows, blFinderFetch]);
 
-  const deleteOne = useCallback(async (id: number, filePath?: string) => {
-    const shortPath = filePath?.split("/").pop() ?? id.toString();
+  const deleteOne = useCallback(async (row: BlFinderRowType, deleteAnyway = false) => {
+    if (singleDeleteInFlight.current) return;
+    singleDeleteInFlight.current = true;
+    setSingleDeleteSending(true);
+    const shortPath = row.filePath.split("/").pop() ?? row.id.toString();
 
     // Optimistically remove the row from the visible list immediately.
-    setRows((prev) => prev.filter((r) => r.id !== id));
+    setRows((prev) => prev.filter((r) => r.id !== row.id));
     setDeleteCandidate(null);
 
     try {
-      const res = await blFinderFetch(`/api/bl-finder/delete/${id}`, { method: "POST" });
+      const res = await blFinderFetch(`/api/bl-finder/delete/${row.id}`, {
+        method: "POST",
+        ...(deleteAnyway ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deleteAnyway: true, filePath: row.filePath, errorMessage: row.errorMessage }),
+        } : {}),
+      });
+      const data = await res.json().catch(() => ({})) as { code?: string; error?: string };
       if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error ?? `HTTP ${res.status}`);
+        if (!deleteAnyway && data.code === "repeat_timeout_confirmation_required") {
+          setTimeoutDeleteCandidate(row);
+          void fetchRows();
+          return;
+        }
+        throw new Error(data.error ?? `HTTP ${res.status}`);
       }
+      setTimeoutDeleteCandidate(null);
       toast.showToast(`Removed ${shortPath}`, "success");
       // Re-fetch in the background to sync with the server.
       void fetchRows();
@@ -333,6 +351,9 @@ export function BlFinderPage() {
       // Restore the row by re-fetching so optimistically-removed rows
       // that failed come back.
       void fetchRows();
+    } finally {
+      singleDeleteInFlight.current = false;
+      setSingleDeleteSending(false);
     }
   }, [toast, fetchRows, blFinderFetch]);
 
@@ -666,7 +687,7 @@ export function BlFinderPage() {
       <ConfirmDialog
         open={deleteCandidate !== null}
         onClose={() => setDeleteCandidate(null)}
-        onConfirm={() => { if (deleteCandidate) void deleteOne(deleteCandidate.id, deleteCandidate.filePath); }}
+        onConfirm={() => { if (deleteCandidate) void deleteOne(deleteCandidate); }}
         title="Delete broken file?"
         icon="delete"
         confirmLabel="Delete"
@@ -684,6 +705,21 @@ export function BlFinderPage() {
               {deleteCandidate.filePath}
             </pre>
           )}
+        </div>
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={timeoutDeleteCandidate !== null}
+        onClose={() => setTimeoutDeleteCandidate(null)}
+        onConfirm={() => { if (timeoutDeleteCandidate) void deleteOne(timeoutDeleteCandidate, true); }}
+        title="Delete Anyway?"
+        icon="warning"
+        confirmLabel={singleDeleteSending ? "Deleting…" : "Delete Anyway"}
+        variant="danger"
+      >
+        <div className="space-y-2 text-sm text-on-surface-variant">
+          <p>A repeat ffprobe timeout is not proof that this file is broken. If you continue, the exact listed local Zurg file will be permanently removed. This cannot be undone.</p>
+          {timeoutDeleteCandidate && <pre className="text-[11px] font-mono p-2 rounded-none overflow-x-auto" style={{ background: "#1A1919", color: "#FFB4AB" }}>{timeoutDeleteCandidate.filePath}</pre>}
         </div>
       </ConfirmDialog>
 

@@ -22,7 +22,9 @@ import { NextRequest } from "next/server";
 import { jsonBody, status } from "@/test-utils/route-helpers";
 import * as blFinderSecurity from "@/lib/bl-finder-security";
 let deniedRequest = false;
-mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => deniedRequest ? new Response("denied", { status: 401 }) : null, isAuthorizedBlFinderFile: async () => true, validateCurrentBlFinderPath: async (path: string) => path }));
+let pathAuthorized = true;
+let zurgAvailable = true;
+mock.module("@/lib/bl-finder-security", () => ({ ...blFinderSecurity, requireBlFinderRequest: async () => deniedRequest ? new Response("denied", { status: 401 }) : null, isAuthorizedBlFinderFile: async () => pathAuthorized, validateCurrentBlFinderPath: async (path: string) => path }));
 
 let testDB: TestDB;
 let tmpDir: string;
@@ -41,11 +43,13 @@ beforeAll(async () => {
   mock.module("@/lib/broken-link", () => ({
     probeFileReadable: async () => { const result = mockProbeResult; if (afterProbe) await afterProbe(); return result; },
   }));
-  mock.module("@/lib/media-dependency-breaker", () => ({ probeZurgAvailability: async () => true }));
+  mock.module("@/lib/media-dependency-breaker", () => ({ probeZurgAvailability: async () => zurgAvailable }));
 });
 
 beforeEach(() => {
   deniedRequest = false;
+  pathAuthorized = true;
+  zurgAvailable = true;
   afterProbe = null;
   mockProbeResult = {
     ok: false,
@@ -73,20 +77,21 @@ async function loadRoute() {
   return import(`./route?bust=${Date.now()}-${Math.random()}`);
 }
 
-async function seed(p: { filePath: string; status?: string }) {
+async function seed(p: { filePath: string; status?: string; errorMessage?: string | null }) {
   return testDB.db.fileCheck.create({
     data: {
       filePath: p.filePath,
       status: p.status ?? "broken",
+      errorMessage: p.errorMessage ?? null,
       mediaDir: "special",
     },
   });
 }
 
-function callDelete(id: number | string) {
+function callDelete(id: number | string, body?: Record<string, unknown>) {
   return loadRoute().then(({ POST }) =>
     POST(
-      new NextRequest(`http://localhost/api/bl-finder/delete/${id}`, { method: "POST", headers: { } }),
+      new NextRequest(`http://localhost/api/bl-finder/delete/${id}`, { method: "POST", ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}) }),
       { params: Promise.resolve({ id: String(id) }) },
     ),
   );
@@ -250,5 +255,49 @@ describe("POST /api/bl-finder/delete/[id]", () => {
     const row = await seed({ filePath: f });
     expect(status(await callDelete(row.id))).toBe(409);
     expect((await lstat(f)).isFile()).toBe(true);
+  });
+
+  test("default regular delete asks for a second confirmation after saved and fresh timeout", async () => {
+    mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    const filePath = join(tmpDir, "repeat-timeout.mkv");
+    await writeFile(filePath, "video");
+    const row = await seed({ filePath, errorMessage: "timeout after 30s" });
+    const res = await callDelete(row.id);
+    expect(status(res)).toBe(409);
+    expect(await jsonBody(res)).toEqual({ code: "repeat_timeout_confirmation_required" });
+    expect((await lstat(filePath)).isFile()).toBe(true);
+  });
+
+  test("explicit confirmation removes only the same row after a second exact timeout", async () => {
+    mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    const filePath = join(tmpDir, "approved-timeout.mkv");
+    await writeFile(filePath, "video");
+    const row = await seed({ filePath, errorMessage: "timeout after 30s" });
+    const res = await callDelete(row.id, { deleteAnyway: true, filePath, errorMessage: "timeout after 30s" });
+    expect(status(res)).toBe(200);
+    await expect(lstat(filePath)).rejects.toThrow();
+    expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).toBeNull();
+  });
+
+  test("rejects stale row, recovered file, unavailable backend, and changed authorization", async () => {
+    mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    const cases = ["stale", "recovered", "backend", "path"] as const;
+    for (const kind of cases) {
+      pathAuthorized = true;
+      zurgAvailable = true;
+      afterProbe = null;
+      const filePath = join(tmpDir, `${kind}.mkv`);
+      await writeFile(filePath, "video");
+      const row = await seed({ filePath, errorMessage: "timeout after 30s" });
+      if (kind === "stale") afterProbe = async () => { await testDB.db.fileCheck.update({ where: { id: row.id }, data: { errorMessage: "timeout after 31s" } }); };
+      if (kind === "recovered") mockProbeResult = { ok: true, packets: 4, elapsedMs: 5 };
+      if (kind === "backend") zurgAvailable = false;
+      if (kind === "path") pathAuthorized = false;
+      const res = await callDelete(row.id, { deleteAnyway: true, filePath, errorMessage: "timeout after 30s" });
+      expect(status(res)).toBe(409);
+      expect((await lstat(filePath)).isFile()).toBe(true);
+      expect(await testDB.db.fileCheck.findUnique({ where: { id: row.id } })).not.toBeNull();
+      mockProbeResult = { ok: false, packets: 0, error: "timeout after 10s", elapsedMs: 10_000 };
+    }
   });
 });

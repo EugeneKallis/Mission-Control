@@ -21,7 +21,7 @@ import { deleteFileCheckRow, getBlFinderConfig, getFileCheck } from "@/lib/db/qu
 import { probeFileReadable } from "@/lib/broken-link";
 import { isAuthorizedBlFinderFile, requireBlFinderRequest, validateCurrentBlFinderPath } from "@/lib/bl-finder-security";
 import { getConfig } from "@/lib/config";
-import { unlinkBrokenLeaf } from "@/lib/bl-finder-leaf";
+import { LeafProbeRefusedError, unlinkBrokenLeaf } from "@/lib/bl-finder-leaf";
 import { probeZurgAvailability } from "@/lib/media-dependency-breaker";
 import { logBlFinder } from "@/lib/db/queries";
 
@@ -72,18 +72,28 @@ export async function POST(
   try {
     const st = await lstat(row.filePath);
     if (st.isFile() && !st.isSymbolicLink()) {
+      const requestBody = await _request.json().catch(() => null) as Record<string, unknown> | null;
+      const deleteAnyway = requestBody?.deleteAnyway === true;
+      const hasSavedTimeout = typeof row.errorMessage === "string" && /^timeout after \d+s$/.test(row.errorMessage);
+      if (deleteAnyway && (!hasSavedTimeout || requestBody?.filePath !== row.filePath || requestBody?.errorMessage !== row.errorMessage)) {
+        return NextResponse.json({ error: "Timeout confirmation does not match this saved broken file" }, { status: 409 });
+      }
       try {
         await unlinkBrokenLeaf(row.filePath, async () => {
           const fresh = await getFileCheck(id);
           const config = await getBlFinderConfig();
-          return fresh.filePath === row.filePath && fresh.status === "broken" && !fresh.isIgnored && config.scanPath === activeScanPath &&
+          return fresh.filePath === row.filePath && fresh.status === "broken" && !fresh.isIgnored && fresh.errorMessage === row.errorMessage && config.scanPath === activeScanPath &&
             await isAuthorizedBlFinderFile(row.filePath, activeScanPath) && await isAuthorizedBlFinderFile(row.filePath, trustedDeleteRoot) &&
             await probeZurgAvailability();
         }, async () => {
           const probe = await probeFileReadable(row.filePath, 10);
           return { ok: probe.ok, error: probe.error };
-        });
+        }, deleteAnyway && hasSavedTimeout);
       } catch (err) {
+        if (err instanceof LeafProbeRefusedError && err.probeError === "timeout after 10s" && hasSavedTimeout && !deleteAnyway) {
+          await logDelete("warn", `Delete row ${id}: repeat probe timed out; explicit one-time confirmation required`);
+          return NextResponse.json({ code: "repeat_timeout_confirmation_required" }, { status: 409 });
+        }
         const message = (err as Error).message;
         const reason = message === "File recovered or ffprobe could not confirm it is broken"
           ? "leaf probe was inconclusive or found recovery"
