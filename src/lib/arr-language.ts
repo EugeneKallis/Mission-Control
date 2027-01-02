@@ -9,6 +9,14 @@ export interface ArrLanguageRow {
   episode?: number;
 }
 
+export const UNKNOWN_AUDIO = "Unknown";
+export const STANDARD_PREFERRED_LANGUAGES = ["English", "Japanese", "Korean"] as const;
+
+export interface ArrLanguageFilterResult {
+  missing: ArrLanguageRow[];
+  unknown: ArrLanguageRow[];
+}
+
 const LANGUAGE_ALIASES: Record<string, string> = { ger: "deu", fre: "fra", chi: "zho" };
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
 
@@ -19,19 +27,26 @@ export function normalizeAudioLanguages(value: unknown): string[] {
     .filter(Boolean);
   const names = new Set<string>();
   for (const code of raw) {
-    if (code === "und" || code === "zxx") { names.add("Unknown"); continue; }
+    if (code === "und" || code === "zxx" || code === "mul") { names.add(UNKNOWN_AUDIO); continue; }
     const normalized = LANGUAGE_ALIASES[code] ?? code;
     let name: string | undefined;
     try { name = languageNames.of(normalized) ?? undefined; } catch { name = undefined; }
-    names.add(!name || name.toLowerCase() === normalized ? "Unknown" : name[0].toUpperCase() + name.slice(1));
+    names.add(!name || name.toLowerCase() === normalized ? UNKNOWN_AUDIO : name[0].toUpperCase() + name.slice(1));
   }
-  return names.size ? [...names] : ["Unknown"];
+  return names.size ? [...names] : [UNKNOWN_AUDIO];
 }
 
-export function filterLanguageRows(rows: ArrLanguageRow[], selected: string[]): ArrLanguageRow[] {
-  if (!selected.length) return [];
-  const wanted = new Set(selected);
-  return rows.filter((row) => row.languages.some((language) => wanted.has(language)));
+export function filterLanguageRows(rows: ArrLanguageRow[], selected: string[]): ArrLanguageFilterResult {
+  const wanted = new Set(selected.filter((language) => language && language !== UNKNOWN_AUDIO));
+  if (!wanted.size) return { missing: [], unknown: [] };
+  const missing: ArrLanguageRow[] = [];
+  const unknown: ArrLanguageRow[] = [];
+  for (const row of rows) {
+    if (row.languages.some((language) => wanted.has(language))) continue;
+    if (row.languages.some((language) => language && language !== UNKNOWN_AUDIO)) missing.push(row);
+    else unknown.push(row);
+  }
+  return { missing, unknown };
 }
 
 export function arrBaseUrl(base: string): string {
