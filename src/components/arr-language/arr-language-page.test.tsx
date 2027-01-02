@@ -10,6 +10,42 @@ function payload(instance: string, title: string, languages = ["eng", "jpn"]) {
 }
 
 describe("ArrLanguagePage", () => {
+  test("summarizes indexed audio before filtering, separately for same-titled Sonarr series", async () => {
+    const files = [
+      ["11", "Preferred episode", ["English", "Japanese"]],
+      ["11", "French episode", ["French"]],
+      ["11", "Another French episode", ["French"]],
+      ["11", "Untagged episode", ["Unknown"]],
+      ["22", "German episode", ["German", "Unknown"]],
+    ] as const;
+    globalThis.fetch = mock(async () => Response.json({
+      instance: "sonarr", type: "sonarr", complete: true, failures: [],
+      rows: files.map(([groupId, title, languages], id) => ({ id: String(id), groupId, group: "Same title", title, href: `/series/${groupId}`, languages })),
+    })) as unknown as typeof fetch;
+    const { container } = render(<ArrLanguagePage />);
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^English/ }));
+
+    const summaries = (series: string) => Array.from(container.querySelectorAll("summary"))
+      .filter((summary) => summary.querySelector(`a[href='/series/${series}']`));
+    expect(summaries("11")).toHaveLength(2);
+    for (const summary of summaries("11")) {
+      expect(summary).toHaveTextContent("Audio across episodes");
+      for (const language of ["English", "Japanese", "French", "Unknown audio"]) expect(summary).toHaveTextContent(language);
+      expect(summary.textContent?.match(/French/g)).toHaveLength(1);
+      expect(summary).not.toHaveTextContent("German");
+    }
+    const other = summaries("22");
+    expect(other).toHaveLength(1);
+    expect(other[0]).toHaveTextContent("German");
+    expect(other[0]).not.toHaveTextContent(/English|Japanese|French|Unknown audio/);
+    expect(screen.queryByText("Preferred episode")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByRole("button", { name: "Collapse All" })).toBeInTheDocument();
+    expect(screen.queryByText("Audio across episodes", { exact: false })).toBeNull();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   test("expands and collapses both displayed Sonarr result sections without touching filtered groups", async () => {
     globalThis.fetch = mock(async (input: string | URL | Request) => {
       const instance = new URL(String(input), "http://local").searchParams.get("instance")!;

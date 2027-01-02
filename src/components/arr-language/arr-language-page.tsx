@@ -73,6 +73,7 @@ export function ArrLanguagePage() {
     return [...counts].sort(([a], [b]) => a.localeCompare(b));
   }, [visibleData, selected]);
   const filtered = useMemo(() => filterLanguageRows(visibleData?.rows ?? [], selected), [visibleData, selected]);
+  const audioSummaries = useMemo(() => summarizeAudioByGroup(visibleData), [visibleData]);
   const filteredGroups = useMemo(() => groupRows(filtered.missing), [filtered]);
   const unknownGroups = useMemo(() => groupRows(filtered.unknown), [filtered]);
   const visibleGroupKeys = useMemo(() => visibleData?.type === "sonarr" && selected.length > 0
@@ -129,14 +130,14 @@ export function ArrLanguagePage() {
               <h2 className="text-base font-semibold text-on-surface">Missing preferred audio <span className="font-normal text-on-surface-variant">({filtered.missing.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with usable audio tags that do not include any selected preferred language.</p>
             </div>
-            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={visibleData.type} section="missing" openGroups={openGroups} onToggleGroup={setGroupOpen} /> : <p className="text-sm text-on-surface-variant">{visibleData.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
+            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={visibleData.type} section="missing" openGroups={openGroups} onToggleGroup={setGroupOpen} audioSummaries={audioSummaries} /> : <p className="text-sm text-on-surface-variant">{visibleData.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
           </section>
           <section aria-label="Unknown audio" className="space-y-2">
             <div>
               <h2 className="text-base font-semibold text-on-surface">Unknown audio <span className="font-normal text-on-surface-variant">({filtered.unknown.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with no usable audio language metadata. These are not counted as missing preferred audio.</p>
             </div>
-            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={visibleData.type} section="unknown" openGroups={openGroups} onToggleGroup={setGroupOpen} /> : <p className="text-sm text-on-surface-variant">No {visibleData.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
+            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={visibleData.type} section="unknown" openGroups={openGroups} onToggleGroup={setGroupOpen} audioSummaries={audioSummaries} /> : <p className="text-sm text-on-surface-variant">No {visibleData.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
           </section>
         </div>}
       </>}
@@ -155,12 +156,52 @@ function groupRows(rows: ArrLanguageRow[]) {
   return [...result];
 }
 
-function GroupedRows({ groups, type, section, openGroups, onToggleGroup }: { groups: Array<[string, ArrLanguageRow[]]>; type: Data["type"]; section: "missing" | "unknown"; openGroups: Record<string, boolean>; onToggleGroup: (key: string, open: boolean) => void }) {
+type AudioSummary = { languages: string[]; unknownAudio: boolean };
+
+function summarizeAudioByGroup(data: Data | null): Map<string, AudioSummary> {
+  const summaries = new Map<string, AudioSummary>();
+  if (data?.type !== "sonarr") return summaries;
+  const accumulated = new Map<string, { languages: Set<string>; unknownAudio: boolean }>();
+  for (const row of data.rows) {
+    const groupId = row.groupId;
+    if (!groupId || !groupId.trim()) continue;
+    const summary = accumulated.get(groupId) ?? { languages: new Set<string>(), unknownAudio: false };
+    const known = (Array.isArray(row.languages) ? row.languages : []).filter((language) => Boolean(language) && language !== UNKNOWN_AUDIO);
+    if (known.length === 0) summary.unknownAudio = true;
+    for (const language of known) summary.languages.add(language);
+    accumulated.set(groupId, summary);
+  }
+  for (const [groupId, summary] of accumulated) {
+    summaries.set(groupId, {
+      languages: [...summary.languages].sort((a, b) => a.localeCompare(b)),
+      unknownAudio: summary.unknownAudio,
+    });
+  }
+  return summaries;
+}
+
+function GroupedRows({ groups, type, section, openGroups, onToggleGroup, audioSummaries }: { groups: Array<[string, ArrLanguageRow[]]>; type: Data["type"]; section: "missing" | "unknown"; openGroups: Record<string, boolean>; onToggleGroup: (key: string, open: boolean) => void; audioSummaries: Map<string, AudioSummary> }) {
   return <div className="space-y-2">{groups.map(([groupId, rows]) => {
     const key = `${section}:${groupId}`;
+    const isOpen = Boolean(openGroups[key]);
+    const audioSummary = type === "sonarr" && rows[0]?.groupId === groupId ? audioSummaries.get(groupId) : undefined;
     return type === "sonarr" ? (
-      <details key={groupId} open={Boolean(openGroups[key])} onToggle={(event) => onToggleGroup(key, event.currentTarget.open)} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low">
-        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 font-semibold text-on-surface"><span>{rows[0].group} <span className="text-sm font-normal text-on-surface-variant">({rows.length})</span></span><a href={rows[0].href} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary hover:underline" onClick={(event) => event.stopPropagation()}>Open in Sonarr</a></summary>
+      <details key={groupId} open={isOpen} onToggle={(event) => onToggleGroup(key, event.currentTarget.open)} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low">
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 font-semibold text-on-surface">
+          <span className="min-w-0 max-w-full break-words">{rows[0].group} <span className="text-sm font-normal text-on-surface-variant">({rows.length})</span></span>
+          <a href={rows[0].href} target="_blank" rel="noreferrer" className="min-w-0 max-w-full break-words text-xs font-medium text-primary hover:underline" onClick={(event) => event.stopPropagation()}>Open in Sonarr</a>
+          {!isOpen && audioSummary && (
+            <span className="flex basis-full min-w-0 flex-wrap items-center gap-1.5 font-normal" title="Audio language tags found across the indexed files for this series">
+              <span className="text-xs text-on-surface-variant">Audio across episodes</span>
+              {audioSummary.languages.map((language) => (
+                <span key={language} className="min-w-0 max-w-full break-words rounded-full border border-outline-variant/40 px-2 py-0.5 text-xs text-on-surface-variant">{language}</span>
+              ))}
+              {audioSummary.unknownAudio && (
+                <span className="min-w-0 max-w-full break-words rounded-full border border-outline-variant/40 px-2 py-0.5 text-xs text-on-surface-variant">Unknown audio</span>
+              )}
+            </span>
+          )}
+        </summary>
         <div className="divide-y divide-outline-variant/20 border-t border-outline-variant/20">{rows.map((row) => <Row key={row.id} row={row} />)}</div>
       </details>
     ) : rows.map((row) => <article key={row.id} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low"><Row row={row} /></article>);
