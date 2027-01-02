@@ -1,13 +1,15 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AppShell } from "@/components/layout/app-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { useLiveStream } from "@/hooks/use-live-stream";
 import { useToast } from "@/components/toast-provider";
-import { NAV_BY_KEY, NAV_COLOR_CLASSES, NAV_ENTRIES, defaultSidebarLayout, type SidebarLayout } from "@/lib/nav-registry";
+import { PinnedLxcSection } from "@/components/proxmox/pinned-lxc-section";
+import { readLxcPins, writeLxcPins } from "@/components/proxmox/lxc-pins";
+import { useGuestRestartController } from "@/components/proxmox/use-guest-restart";
+import type { PveClusterStatus } from "@/components/proxmox/proxmox-types";
 import type { GroupWithMacros, Macro } from "@/types";
 
 type ActiveView = "dashboard" | "terminal";
@@ -34,25 +36,6 @@ function MacroCard({ macro, onRun }: { macro: Macro; onRun: (id: number) => void
   );
 }
 
-function PageCard({ entry, customization }: { entry: (typeof NAV_ENTRIES)[number]; customization?: SidebarLayout["customizations"][string] }) {
-  const icon = customization?.icon ?? entry.icon;
-  const colorClass = NAV_COLOR_CLASSES[customization?.color ?? entry.color] ?? NAV_COLOR_CLASSES.primary;
-
-  return (
-    <Link href={entry.href} className={cardClass()}>
-      <span className={`flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-button)] bg-current/10 ${colorClass}`}>
-        <span className="material-symbols-outlined text-lg">{icon}</span>
-      </span>
-      <span className="min-w-0 flex-1 text-sm font-semibold leading-snug text-on-surface">{entry.label}</span>
-      <span className={`material-symbols-outlined shrink-0 text-lg opacity-70 ${colorClass}`}>arrow_forward</span>
-    </Link>
-  );
-}
- 
-function pageCard(entry: (typeof NAV_ENTRIES)[number], customizations: SidebarLayout["customizations"]) {
-  return <PageCard key={entry.key} entry={entry} customization={customizations[entry.key]} />;
-}
-
 export default function Home() {
   const { lines, isConnected, clearLines, containerRef, handleScroll, setIsAutoScroll } = useLiveStream();
   const toast = useToast();
@@ -60,7 +43,10 @@ export default function Home() {
   const [groupedMacros, setGroupedMacros] = useState<GroupWithMacros[]>([]);
   const [macroLoading, setMacroLoading] = useState(true);
   const [macroError, setMacroError] = useState(false);
-  const [layout, setLayout] = useState<SidebarLayout>(() => defaultSidebarLayout());
+  const [lxcPins, setLxcPins] = useState<string[]>([]);
+  const [pveStatus, setPveStatus] = useState<PveClusterStatus | null>(null);
+  const [pveLoading, setPveLoading] = useState(false);
+  const [pveError, setPveError] = useState(false);
   const tabRefs = useRef<Record<ActiveView, HTMLButtonElement | null>>({ dashboard: null, terminal: null });
 
   const loadMacros = useCallback(async () => {
@@ -86,20 +72,47 @@ export default function Home() {
   }, [loadMacros]);
 
   useEffect(() => {
-    fetch("/api/sidebar/layout")
-      .then(async (response) => {
-        const data: unknown = await response.json();
-        if (!response.ok || typeof data !== "object" || data === null || !Array.isArray((data as SidebarLayout).groups) || !Array.isArray((data as SidebarLayout).hidden)) return;
-        setLayout(data as SidebarLayout);
-      })
-      .catch(() => {});
+    setLxcPins(readLxcPins());
+    const syncPins = (event: StorageEvent) => {
+      if (event.key === "mission-control:lxc-pins:v1") setLxcPins(readLxcPins());
+    };
+    window.addEventListener("storage", syncPins);
+    return () => window.removeEventListener("storage", syncPins);
   }, []);
+
+  const loadPveStatus = useCallback(async () => {
+    try {
+      const response = await fetch("/api/pve/status");
+      const data: unknown = await response.json();
+      if (!response.ok || typeof data !== "object" || data === null || !Array.isArray((data as PveClusterStatus).endpoints)) throw new Error("Invalid Proxmox response");
+      setPveStatus(data as PveClusterStatus);
+      setPveError(false);
+    } catch {
+      setPveError(true);
+    } finally {
+      setPveLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (lxcPins.length === 0) {
+      setPveStatus(null);
+      setPveError(false);
+      setPveLoading(false);
+      return;
+    }
+    setPveLoading(true);
+    void loadPveStatus();
+    const interval = setInterval(() => { void loadPveStatus(); }, 30_000);
+    return () => clearInterval(interval);
+  }, [lxcPins.length > 0, loadPveStatus]);
 
   const runMacro = useCallback((macroId: number) => {
     setActiveView("terminal");
     fetch(`/api/run/${macroId}`, { method: "POST" }).catch(() => {});
     toast?.showToast("Running macro…", "info");
   }, [toast]);
+  const { actionError, restartStates, restartGuest } = useGuestRestartController(loadPveStatus, toast);
 
   useEffect(() => {
     const handler = (event: Event) => runMacro((event as CustomEvent<{ macroId: number }>).detail.macroId);
@@ -144,18 +157,23 @@ export default function Home() {
     toast?.showToast("Logs exported", "info");
   }, [lines, toast]);
 
-  const groupedPages = layout.groups.map((group) => ({ ...group, entries: group.items.map((key) => NAV_BY_KEY[key]).filter((entry): entry is (typeof NAV_ENTRIES)[number] => Boolean(entry) && !entry.fixed) })).filter((group) => group.entries.length > 0);
-  const hiddenPages = layout.hidden.map((key) => NAV_BY_KEY[key]).filter((entry): entry is (typeof NAV_ENTRIES)[number] => Boolean(entry) && !entry.fixed);
-  const fixedPages = NAV_ENTRIES.filter((entry) => entry.fixed);
   const pinnedMacros = groupedMacros.flatMap((group) => group.macros).filter((macro) => macro.isPinned);
-  const unpinnedGroups = groupedMacros.map((group) => ({ ...group, macros: group.macros.filter((macro) => !macro.isPinned) })).filter((group) => group.macros.length > 0);
-  const hasMacros = groupedMacros.some((group) => group.macros.length > 0);
+  const pinnedLxc = useMemo(() => (pveStatus?.endpoints ?? []).flatMap((endpoint) => endpoint.nodes.flatMap((node) =>
+    node.containers.filter((guest) => lxcPins.includes(`${endpoint.id}:${guest.vmid}`))
+      .map((guest) => ({ endpointId: endpoint.id, endpointName: endpoint.name, node: node.node, vmid: guest.vmid, name: guest.name, status: guest.status })),
+  )), [pveStatus, lxcPins]);
+  const toggleLxcPin = useCallback((endpointId: number, vmid: number) => {
+    const id = `${endpointId}:${vmid}`;
+    const next = lxcPins.includes(id) ? lxcPins.filter((pin) => pin !== id) : [...lxcPins, id];
+    setLxcPins(next);
+    writeLxcPins(next);
+  }, [lxcPins]);
 
   return (
     <AppShell noScroll>
       <div className="flex min-h-0 flex-1 flex-col">
         <header className="shrink-0 border-b border-outline-variant/50 bg-surface-low/40 px-4 py-4 sm:flex sm:items-center sm:justify-between sm:px-6">
-          <div><h1 className="font-display text-xl font-semibold text-on-surface">Dashboard</h1><p className="mt-1 text-xs text-on-surface-variant">Quick access to macros and Mission Control pages.</p></div>
+          <div><h1 className="font-display text-xl font-semibold text-on-surface">Dashboard</h1><p className="mt-1 text-xs text-on-surface-variant">Your pinned macros and Proxmox containers.</p></div>
           <div role="tablist" aria-label="Home views" className="mt-3 grid w-full grid-cols-2 rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container/60 p-1 sm:mt-0 sm:w-auto sm:min-w-56">
             {(["dashboard", "terminal"] as ActiveView[]).map((view) => (
               <button key={view} ref={(node) => { tabRefs.current[view] = node; }} id={tabIds[view]} type="button" role="tab" aria-selected={activeView === view} aria-controls={panelIds[view]} tabIndex={activeView === view ? 0 : -1} onClick={() => selectView(view)} onKeyDown={(event) => moveTab(event, view)} className={`min-h-11 rounded-[var(--radius-button)] px-4 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${activeView === view ? "bg-primary/15 text-on-surface ring-1 ring-inset ring-primary/40" : "text-on-surface-variant hover:bg-surface/60 hover:text-on-surface"}`}>{view === "dashboard" ? "Dashboard" : "Terminal"}</button>
@@ -164,15 +182,27 @@ export default function Home() {
         </header>
 
         <section id={panelIds.dashboard} role="tabpanel" aria-labelledby={tabIds.dashboard} hidden={activeView !== "dashboard"} className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-7">
-          <div className="mx-auto max-w-7xl space-y-9">
+          <div className="mx-auto max-w-7xl space-y-5">
             {!macroLoading && !macroError && pinnedMacros.length > 0 && (
               <section aria-label="Pinned macros">
                 <h2 className="mb-3 border-b border-primary/25 pb-2 font-display text-base font-semibold text-primary">Pinned shortcuts</h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{pinnedMacros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div>
               </section>
             )}
-            <section><h2 className="mb-3 border-b border-outline-variant/50 pb-2 font-display text-base font-semibold text-on-surface">Macros</h2>{macroLoading ? <div className="text-xs text-on-surface-variant">Loading macros…</div> : macroError ? <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div> : !hasMacros ? <EmptyState icon="terminal" message="No macros configured." /> : <div className="space-y-5">{unpinnedGroups.map((group) => <div key={group.group?.id ?? "ungrouped"}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.group?.name ?? "Ungrouped"}</h3><div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">{group.macros.map((macro) => <MacroCard key={macro.id} macro={macro} onRun={runMacro} />)}</div></div>)}</div>}</section>
-            <section><h2 className="mb-3 border-b border-outline-variant/50 pb-2 font-display text-base font-semibold text-on-surface">Pages</h2><div className="space-y-6">{groupedPages.map((group) => <div key={group.id}><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">{group.name}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{group.entries.map((entry) => pageCard(entry, layout.customizations))}</div></div>)}{hiddenPages.length > 0 && <div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">More pages</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{hiddenPages.map((entry) => pageCard(entry, layout.customizations))}</div></div>}<div><h3 className="mb-2 text-xs font-semibold text-on-surface-variant">Manage</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))]">{fixedPages.map((entry) => pageCard(entry, layout.customizations))}</div></div></div></section>
+            <section aria-label="Pinned LXC containers">
+              {pveLoading && <p className="text-xs text-on-surface-variant">Loading pinned LXC containers…</p>}
+              {pveError && <div className="flex items-center gap-3 text-xs text-error">Unable to load pinned LXC containers.<Button type="button" onClick={() => { setPveLoading(true); void loadPveStatus(); }}>Retry</Button></div>}
+              {!pveLoading && !pveError && lxcPins.length > 0 && pinnedLxc.length === 0 && <p className="text-xs text-on-surface-variant">No pinned LXC containers found. Pin containers in Proxmox to add them here.</p>}
+              <PinnedLxcSection rows={pinnedLxc} restartStates={restartStates} onUnpin={toggleLxcPin} onRestart={restartGuest} allowRestart={!pveLoading && !pveError} showOutcome={false} />
+              {actionError && <p role="alert" className="mt-2 text-xs text-error">Restart unavailable: {actionError}</p>}
+              {Object.entries(restartStates).map(([key, result]) => <p key={key} role={result.state === "running" ? "status" : undefined} aria-live={result.state === "running" ? "polite" : undefined} className={`mt-2 text-xs ${result.state === "success" ? "text-success" : result.state === "running" ? "text-on-surface-variant" : "text-error"}`}>
+                {result.state === "running" ? `Restart running for ${result.guestName}${result.historyId ? ` (history #${result.historyId})` : "…"}` : result.state === "success" ? `${result.guestName}: restart completed` : result.state === "failed" ? `${result.guestName}: restart failed` : `${result.guestName}: restart outcome unknown; duplicate restart blocked`}
+                {result.historyId && <> · <a className="underline" href={`/history/${result.historyId}`}>View history #{result.historyId}</a></>}
+              </p>)}
+            </section>
+            {!macroLoading && macroError && <div className="flex items-center gap-3 text-xs text-error">Unable to load macros.<Button type="button" onClick={() => void loadMacros()}>Retry</Button></div>}
+            {!macroLoading && !macroError && pinnedMacros.length === 0 && <EmptyState icon="push_pin" message="No pinned macros. Pin macros in the sidebar to add them here." />}
+            {!macroLoading && !macroError && pinnedMacros.length === 0 && lxcPins.length === 0 && <p className="-mt-5 text-center text-xs text-on-surface-variant">Pin LXC containers in Proxmox to add them to your dashboard.</p>}
           </div>
         </section>
 

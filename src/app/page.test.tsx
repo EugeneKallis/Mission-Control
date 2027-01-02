@@ -16,9 +16,10 @@ mock.module("@/hooks/use-live-stream", () => ({
 
 const { default: Home } = await import("./page");
 
-const macroGroups = [{ group: { id: 1, name: "Utilities", ord: 0 }, macros: [{ id: 42, name: "Cleanup", description: "Remove stale files", groupName: "Utilities", ord: 0, commands: "[]" }] }];
+const macroGroups = [{ group: { id: 1, name: "Utilities", ord: 0 }, macros: [{ id: 42, name: "Cleanup", description: "Remove stale files", groupName: "Utilities", ord: 0, commands: "[]", isPinned: true }] }];
 
 beforeEach(() => {
+  localStorage.removeItem("mission-control:lxc-pins:v1");
   connected = true;
   liveLines = ["fixture output"];
   fetchMock.mockClear();
@@ -36,7 +37,7 @@ beforeEach(() => {
 });
 
 
-test("starts on Dashboard with organized macro and page cards", async () => {
+test("starts on Dashboard with only pinned macro shortcuts", async () => {
   render(<Home />);
   const dashboard = document.getElementById("home-panel-dashboard")!;
   await waitFor(() => expect(within(dashboard).getByRole("button", { name: /Cleanup/ })).toBeInTheDocument());
@@ -45,24 +46,128 @@ test("starts on Dashboard with organized macro and page cards", async () => {
   expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("tabindex", "-1");
   expect(document.getElementById("home-panel-dashboard")).not.toHaveAttribute("hidden");
   expect(document.getElementById("home-panel-terminal")).toHaveAttribute("hidden");
-  expect(within(dashboard).getByText("Utilities")).toBeInTheDocument();
-  expect(within(dashboard).getAllByRole("link", { name: /History/ })).toHaveLength(1);
-  expect(within(dashboard).getAllByRole("link", { name: /Navigation/ })).toHaveLength(1);
-  for (const label of ["Pi Agent", "Pi Settings", "Scheduled Tasks"]) {
-    const shortcut = within(dashboard).getByRole("link", { name: new RegExp(label) });
-    expect(shortcut.parentElement?.className).toContain("grid-cols-1");
-    expect(shortcut.querySelector("span.min-w-0.flex-1")?.className).not.toContain("truncate");
-  }
-  expect(screen.getByRole("tab", { name: "Dashboard" }).className).toContain("bg-primary/15");
+  expect(within(dashboard).getByRole("region", { name: "Pinned macros" })).toBeInTheDocument();
+  expect(within(dashboard).queryByRole("heading", { name: "Pages" })).toBeNull();
+  expect(within(dashboard).queryByText("Utilities")).toBeNull();
 });
-test("uses navbar icon and color customizations on page cards", async () => {
+
+test("does not load or display sidebar page customization cards", async () => {
+  render(<Home />);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/macros")).toBe(true));
+  expect(document.getElementById("home-panel-dashboard")?.querySelectorAll("a")).toHaveLength(0);
+});
+
+test("shows only pinned macros and pinned LXC, with no page grid or unpinned macro groups", async () => {
+  const groups = [{ ...macroGroups[0], macros: [
+    { ...macroGroups[0].macros[0], isPinned: true },
+    { ...macroGroups[0].macros[0], id: 43, name: "Unpinned utility", isPinned: false },
+  ] }];
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => String(input) === "/api/macros"
+    ? Response.json(groups)
+    : String(input) === "/api/pve/status"
+      ? Response.json({ endpoints: [{ id: 1, name: "Main Cluster", online: true, apiUrl: "https://pve.test", nodes: [{ node: "pve-1", status: "online", vms: [], containers: [{ vmid: 200, name: "nginx-ct", status: "running" }], storage: [] }] }], fetchedAt: "2027-01-01T00:00:00.000Z" })
+      : fallback(input, init));
   render(<Home />);
   const dashboard = document.getElementById("home-panel-dashboard")!;
-  await waitFor(() => expect(within(dashboard).getByText("Pi Agent")).toBeInTheDocument());
-  const link = within(dashboard).getByText("Pi Agent").closest("a");
-  const icon = link?.querySelector(".material-symbols-outlined");
-  expect(icon?.textContent).toBe("settings");
-  expect(icon?.parentElement?.className).toContain("text-rose-500");
+  await waitFor(() => expect(within(dashboard).getByRole("region", { name: "Pinned LXC" })).toBeInTheDocument());
+  expect(within(dashboard).getByRole("button", { name: /Cleanup/ })).toBeInTheDocument();
+  expect(within(dashboard).getByText("nginx-ct", { exact: true })).toBeInTheDocument();
+  expect(within(dashboard).queryByText("Unpinned utility")).toBeNull();
+  expect(within(dashboard).queryByRole("heading", { name: "Pages" })).toBeNull();
+  expect(within(dashboard).queryByText("Utilities")).toBeNull();
+  expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/status")).toBe(true);
+});
+
+test("does not poll Proxmox inventory when there are no LXC pins", async () => {
+  localStorage.removeItem("mission-control:lxc-pins:v1");
+  render(<Home />);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/macros")).toBe(true));
+  expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/status")).toBe(false);
+});
+
+test("does not offer actions for stale pins or stopped containers", async () => {
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200", "1:999"]));
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => String(input) === "/api/pve/status"
+    ? Response.json({ endpoints: [{ id: 1, name: "Main Cluster", online: true, apiUrl: "https://pve.test", nodes: [{ node: "pve-1", status: "online", vms: [], containers: [{ vmid: 200, name: "stopped-ct", status: "stopped" }], storage: [] }] }], fetchedAt: "2027-01-01T00:00:00.000Z" })
+    : fallback(input, init));
+  render(<Home />);
+  const dashboard = document.getElementById("home-panel-dashboard")!;
+  await waitFor(() => expect(within(dashboard).getByText("stopped-ct", { exact: true })).toBeInTheDocument());
+  expect(within(dashboard).queryByText("No pinned LXC containers found.")).toBeNull();
+  expect(within(dashboard).queryByRole("button", { name: /Restart/ })).toBeNull();
+  expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/guests/restart")).toBe(false);
+});
+
+test("shares LXC restart confirmation, exact payload, and History result on Home", async () => {
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  const confirm = mock(() => true);
+  window.confirm = confirm;
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/pve/status") return Response.json({ endpoints: [{ id: 1, name: "Main Cluster", online: true, apiUrl: "https://pve.test", nodes: [{ node: "pve-1", status: "online", vms: [], containers: [{ vmid: 200, name: "nginx-ct", status: "running" }], storage: [] }] }], fetchedAt: "2027-01-01T00:00:00.000Z" });
+    if (path === "/api/pve/guests/restart") return Response.json({ macroId: 42 });
+    if (path === "/api/run/42?history=1") return Response.json({ historyId: 77 });
+    if (path === "/api/history/77") return Response.json({ id: 77, status: "success" });
+    return fallback(input, init);
+  });
+  render(<Home />);
+  const dashboard = document.getElementById("home-panel-dashboard")!;
+  await waitFor(() => expect(within(dashboard).getByRole("button", { name: "Restart LXC container nginx-ct (200)" })).toBeInTheDocument());
+  fireEvent.click(within(dashboard).getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
+  await waitFor(() => expect(within(dashboard).getByRole("link", { name: "View history #77" })).toBeInTheDocument());
+  expect(confirm).toHaveBeenCalledWith("Restart LXC container nginx-ct (ID 200) on endpoint Main Cluster, node pve-1?");
+  expect(fetchMock).toHaveBeenCalledWith("/api/pve/guests/restart", expect.objectContaining({
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpointId: 1, node: "pve-1", vmid: 200, type: "lxc" }),
+  }));
+  expect(fetchMock).toHaveBeenCalledWith("/api/run/42?history=1", expect.objectContaining({ method: "POST" }));
+});
+
+
+test("disables Home restart after inventory refresh fails while preserving the History link", async () => {
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  window.confirm = mock(() => true);
+  let statusCalls = 0;
+  const fallback = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/pve/status") {
+      statusCalls += 1;
+      return statusCalls === 1
+        ? Response.json({ endpoints: [{ id: 1, name: "Main Cluster", online: true, apiUrl: "https://pve.test", nodes: [{ node: "pve-1", status: "online", vms: [], containers: [{ vmid: 200, name: "nginx-ct", status: "running" }], storage: [] }] }], fetchedAt: "2027-01-01T00:00:00.000Z" })
+        : new Response("unavailable", { status: 503 });
+    }
+    if (path === "/api/pve/guests/restart") return Response.json({ macroId: 42 });
+    if (path === "/api/run/42?history=1") return Response.json({ historyId: 77 });
+    if (path === "/api/history/77") return Response.json({ id: 77, status: "success" });
+    return fallback(input, init);
+  });
+  render(<Home />);
+  const dashboard = document.getElementById("home-panel-dashboard")!;
+  const restart = await waitFor(() => within(dashboard).getByRole("button", { name: "Restart LXC container nginx-ct (200)" }));
+  fireEvent.click(restart);
+  await waitFor(() => expect(within(dashboard).getByText("Unable to load pinned LXC containers.")).toBeInTheDocument());
+  expect(within(dashboard).getByText("nginx-ct", { exact: true })).toBeInTheDocument();
+  expect(within(dashboard).getByRole("button", { name: "Unpin LXC container nginx-ct (200)" })).toBeEnabled();
+  expect(within(dashboard).getByRole("button", { name: "Restart LXC container nginx-ct (200)" })).toBeDisabled();
+  expect(within(dashboard).getByRole("link", { name: "View history #77" })).toHaveAttribute("href", "/history/77");
+  expect(fetchMock.mock.calls.filter(([input]) => String(input) === "/api/pve/guests/restart")).toHaveLength(1);
+});
+
+test("shows independent empty, macro, and Proxmox failure states", async () => {
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  fetchMock.mockImplementation(async (input) => String(input) === "/api/macros"
+    ? new Response("bad", { status: 500 })
+    : String(input) === "/api/pve/status" ? new Response("bad", { status: 503 }) : new Response("{}", { status: 200 }));
+  render(<Home />);
+  const dashboard = document.getElementById("home-panel-dashboard")!;
+  await waitFor(() => expect(within(dashboard).getByText("Unable to load macros.")).toBeInTheDocument());
+  expect(within(dashboard).getByText("Unable to load pinned LXC containers.")).toBeInTheDocument();
+  expect(within(dashboard).queryByRole("button", { name: /Restart/ })).toBeNull();
 });
 
 test("keeps the terminal panel as a constrained flex column for scrolling", () => {
@@ -124,10 +229,10 @@ test("shows pinned macros first in sidebar order without duplicate cards and run
     "terminalCleanupRemove stale filesplay_arrow",
     "terminalAnother pinned actionRemove stale filesplay_arrow",
   ]);
-  expect(within(dashboard).getAllByRole("button")).toHaveLength(3);
+  expect(within(dashboard).getAllByRole("button")).toHaveLength(2);
   expect(within(pinned).queryByText("Unpinned utility")).toBeNull();
   expect(within(dashboard).queryByText("Maintenance")).toBeNull();
-  expect(within(dashboard).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Pinned shortcuts", "Macros", "Pages"]);
+  expect(within(dashboard).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Pinned shortcuts"]);
   fireEvent.click(within(pinned).getByRole("button", { name: /Cleanup/ }));
   expect(fetchMock.mock.calls.filter(([input, init]) => input === "/api/run/42" && init?.method === "POST")).toHaveLength(1);
   expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
@@ -135,6 +240,7 @@ test("shows pinned macros first in sidebar order without duplicate cards and run
 
 
 test("updates dashboard pins after a successful sidebar pin change", async () => {
+  const unpinnedGroups = [{ ...macroGroups[0], macros: [{ ...macroGroups[0].macros[0], isPinned: false }] }];
   let isPinned = false;
   const fallback = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
@@ -142,7 +248,7 @@ test("updates dashboard pins after a successful sidebar pin change", async () =>
       isPinned = JSON.parse(init.body as string).isPinned;
       return Response.json({ isPinned });
     }
-    if (String(input) === "/api/macros") return Response.json([{ ...macroGroups[0], macros: [{ ...macroGroups[0].macros[0], isPinned }] }]);
+    if (String(input) === "/api/macros") return Response.json([{ ...macroGroups[0], macros: [{ ...unpinnedGroups[0].macros[0], isPinned }] }]);
     return fallback(input, init);
   });
   render(<Home />);
@@ -153,14 +259,15 @@ test("updates dashboard pins after a successful sidebar pin change", async () =>
   await waitFor(() => expect(within(dashboard).getByRole("region", { name: "Pinned macros" })).toBeInTheDocument());
   fireEvent.click(within(sidebar).getByRole("button", { name: "Unpin Cleanup" }));
   await waitFor(() => expect(within(dashboard).queryByRole("region", { name: "Pinned macros" })).toBeNull());
-  expect(within(dashboard).getAllByRole("button", { name: /Cleanup/ })).toHaveLength(1);
+  expect(within(dashboard).queryAllByRole("button", { name: /Cleanup/ })).toHaveLength(0);
+  expect(within(dashboard).getByText(/No pinned macros/)).toBeInTheDocument();
 }, 15000);
 
 
 for (const [label, groups] of [
   ["empty", []],
   ["empty groups", [{ ...macroGroups[0], macros: [] }]],
-  ["unpinned", macroGroups],
+  ["unpinned", [{ ...macroGroups[0], macros: [{ ...macroGroups[0].macros[0], isPinned: false }] }]],
   ["all pinned", [{ ...macroGroups[0], macros: [{ ...macroGroups[0].macros[0], isPinned: true }] }]],
 ] as const) {
   test(`handles ${label} macro lists without duplicate or empty pin groups`, async () => {
@@ -170,8 +277,8 @@ for (const [label, groups] of [
     const dashboard = document.getElementById("home-panel-dashboard")!;
     await waitFor(() => expect(within(dashboard).queryByText("Loading macros…")).toBeNull());
     expect(within(dashboard).queryByRole("region", { name: "Pinned macros" }) !== null).toBe(label === "all pinned");
-    expect(within(dashboard).queryAllByRole("button", { name: /Cleanup/ })).toHaveLength(label === "unpinned" || label === "all pinned" ? 1 : 0);
-    expect(within(dashboard).queryByText("No macros configured.") !== null).toBe(label === "empty" || label === "empty groups");
+    expect(within(dashboard).queryAllByRole("button", { name: /Cleanup/ })).toHaveLength(label === "all pinned" ? 1 : 0);
+    expect(within(dashboard).queryByText(/No pinned macros/) !== null).toBe(label !== "all pinned");
     if (label === "all pinned") expect(within(dashboard).queryByText("Utilities")).toBeNull();
   });
 }
