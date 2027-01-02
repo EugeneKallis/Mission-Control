@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { makeTestDB, type TestDB } from "./db/test-helpers";
 import { defaultSidebarLayout } from "./nav-registry";
 
@@ -57,6 +57,24 @@ describe("sidebar layout", () => {
     layout.groups[1].items = [];
     expect(() => normalizeSidebarLayout(layout)).toThrow();
   });
+  test("reads legacy customized layouts with Arr Language added beside visible Arr Drift", async () => {
+    const { getSidebarLayout, normalizeSidebarLayout } = await load();
+    const layout = defaultSidebarLayout();
+    const monitoring = layout.groups.find((group: { id: string }) => group.id === "monitoring")!;
+    monitoring.items = monitoring.items.filter((key) => key !== "arr-language").reverse();
+    layout.groups.find((group: { id: string }) => group.id === "ungrouped")!.items = [];
+    layout.hidden.push("scraper");
+    layout.customizations["arr-drift"] = { icon: "difference", color: "violet" };
+    await testDB.db.setting.create({ data: { key: "sidebar:layout", value: JSON.stringify(layout) } });
+    const saved = await getSidebarLayout();
+    const migrated = saved.groups.find((group: { id: string }) => group.id === "monitoring")!;
+    expect(migrated.items[migrated.items.indexOf("arr-drift") + 1]).toBe("arr-language");
+    expect(saved.hidden).toEqual(["scraper"]);
+    expect(saved.customizations["arr-drift"]).toEqual({ icon: "difference", color: "violet" });
+    expect(migrated.items.filter((key: string) => key !== "arr-language")).toEqual(monitoring.items);
+    expect(() => normalizeSidebarLayout(layout)).toThrow(/Missing navigation key: arr-language/);
+  });
+
   test("appends ungrouped when absent", async () => {
     const { normalizeSidebarLayout } = await load();
     const layout = defaultSidebarLayout();

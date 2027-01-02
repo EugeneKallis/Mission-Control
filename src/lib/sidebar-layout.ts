@@ -57,11 +57,41 @@ export function normalizeSidebarLayout(input: unknown): SidebarLayout {
   return { groups, hidden, customizations };
 }
 
+function addLegacyArrLanguage(input: unknown): unknown {
+  if (!input || typeof input !== "object") return input;
+  const value = input as Record<string, unknown>;
+  if (!Array.isArray(value.groups) || !Array.isArray(value.hidden)) return input;
+  const seen = new Set<string>();
+  for (const group of value.groups) {
+    if (group && typeof group === "object" && Array.isArray((group as Record<string, unknown>).items)) {
+      for (const key of (group as { items: unknown[] }).items) if (typeof key === "string") seen.add(key);
+    }
+  }
+  for (const key of value.hidden) if (typeof key === "string") seen.add(key);
+  const missing = [...configurableKeys].filter((key) => !seen.has(key));
+  if (missing.length !== 1 || missing[0] !== "arr-language") return input;
+
+  const groups: Array<Record<string, unknown>> = (value.groups as Array<Record<string, unknown>>).map((group) => ({ ...group, items: Array.isArray(group.items) ? [...group.items] : group.items }));
+  const hidden = [...value.hidden];
+  const driftGroup = groups.find((group) => Array.isArray(group.items) && group.items.includes("arr-drift"));
+  if (driftGroup) {
+    const items = driftGroup.items as unknown[];
+    items.splice(items.indexOf("arr-drift") + 1, 0, "arr-language");
+  } else if (hidden.includes("arr-drift")) {
+    hidden.splice(hidden.indexOf("arr-drift") + 1, 0, "arr-language");
+  } else {
+    const group = groups.find((item) => item.id === "monitoring") ?? groups.find((item) => item.id === "ungrouped");
+    if (!group || !Array.isArray(group.items)) return input;
+    (group.items as unknown[]).push("arr-language");
+  }
+  return { ...value, groups, hidden };
+}
+
 export async function getSidebarLayout(): Promise<SidebarLayout> {
   const stored = await getSetting(SIDEBAR_LAYOUT_KEY);
   if (!stored) return defaultSidebarLayout();
   try {
-    return normalizeSidebarLayout(JSON.parse(stored));
+    return normalizeSidebarLayout(addLegacyArrLanguage(JSON.parse(stored)));
   } catch {
     return defaultSidebarLayout();
   }

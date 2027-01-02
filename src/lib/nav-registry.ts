@@ -42,7 +42,7 @@ export const NAV_ICONS = [
   "hub", "image", "info", "lan", "list", "lock", "manage_accounts", "map", "menu_book",
   "monitor_heart", "movie", "notifications", "open_in_new", "people", "play_arrow", "public",
   "router", "schedule", "schedule_send", "search", "settings", "smart_toy", "speed", "storage",
-  "table_chart", "task", "terminal", "tune", "update", "verified", "video_library", "view_sidebar",
+  "table_chart", "task", "terminal", "translate", "tune", "update", "verified", "video_library", "view_sidebar",
 ] as const;
 
 export const NAV_COLOR_CLASSES: Record<string, string> = {
@@ -60,6 +60,7 @@ export const NAV_ENTRIES: readonly NavEntry[] = [
   { key: "pve", label: "Proxmox", icon: "dns", href: "/pve", color: "green", badge: "pve", badgeTitle: "alerts" },
   { key: "local-arrs", label: "Local Arrs", icon: "video_library", href: "/local-arrs", color: "teal" },
   { key: "arr-drift", label: "Arr Drift", icon: "difference", href: "/arr-drift", color: "teal" },
+  { key: "arr-language", label: "Arr Language", icon: "translate", href: "/arr-language", color: "teal" },
   { key: "docker-logs", label: "Docker Logs", icon: "terminal", href: "/docker-logs", color: "primary" },
   { key: "pulse", label: "Pulse", icon: "monitor_heart", href: "/pulse", color: "cyan" },
   { key: "integrations", label: "Integrations", icon: "lan", href: "/integrations", color: "cyan" },
@@ -80,7 +81,7 @@ export const NAV_BY_KEY: Record<string, NavEntry> = Object.fromEntries(NAV_ENTRI
 export const DEFAULT_NAV_GROUPS: NavGroup[] = [
   { id: "agent", name: "Agent", defaultCollapsed: false, items: ["chat", "pi-settings", "agent-tasks"] },
   { id: "activity", name: "Activity", defaultCollapsed: false, items: ["history", "schedules"] },
-  { id: "monitoring", name: "Monitoring", defaultCollapsed: false, items: ["pve", "local-arrs", "arr-drift", "docker-logs", "pulse", "integrations", "operations", "logs", "bl-finder"] },
+  { id: "monitoring", name: "Monitoring", defaultCollapsed: false, items: ["pve", "local-arrs", "arr-drift", "arr-language", "docker-logs", "pulse", "integrations", "operations", "logs", "bl-finder"] },
   { id: "settings", name: "Settings", defaultCollapsed: false, items: ["energy-prices", "admin"] },
   { id: "archive", name: "Archive", defaultCollapsed: true, items: ["nzb", "debrid", "database"] },
   { id: "ungrouped", name: "Ungrouped", defaultCollapsed: false, items: ["scraper"] },
