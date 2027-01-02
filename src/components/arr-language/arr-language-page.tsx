@@ -1,68 +1,100 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ARR_INSTANCE_DEFINITIONS } from "@/lib/arr-config";
 import { filterLanguageRows, STANDARD_PREFERRED_LANGUAGES, UNKNOWN_AUDIO, type ArrLanguageRow } from "@/lib/arr-language";
 
 type Data = { instance: string; type: "radarr" | "sonarr"; rows: ArrLanguageRow[]; failures: string[]; complete: boolean };
 
 export function ArrLanguagePage() {
-  const [instance, setInstance] = useState(ARR_INSTANCE_DEFINITIONS[0].slug);
+  const [{ instance, id }, setRequest] = useState({ instance: ARR_INSTANCE_DEFINITIONS[0].slug, id: 0 });
   const [data, setData] = useState<Data | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const requestId = useRef(0);
+  const pendingPrune = useRef(false);
 
-  const load = useCallback(async (slug = instance, signal?: AbortSignal) => {
-    const id = ++requestId.current;
-    setLoading(true); setError(""); setData(null); setSelected([]);
-    try {
-      const response = await fetch(`/api/arr-language?instance=${encodeURIComponent(slug)}`, { cache: "no-store", signal });
-      const result = await response.json() as Data & { error?: string };
-      if (!response.ok) throw new Error("Could not load language data for this instance");
-      if (!signal?.aborted && id === requestId.current && result.instance === slug) setData(result);
-    } catch {
-      if (!signal?.aborted && id === requestId.current) setError("Could not load language data. Check the Arr instance settings and retry.");
-    } finally { if (!signal?.aborted && id === requestId.current) setLoading(false); }
-  }, [instance]);
+  const load = (next = instance) => {
+    if (next !== instance) pendingPrune.current = true;
+    setRequest({ instance: next, id: ++requestId.current });
+    setLoading(true);
+    setData(null);
+    setError("");
+  };
 
   useEffect(() => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => void load(instance, controller.signal), 0);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [instance, load]);
+    const isCurrent = () => !controller.signal.aborted && id === requestId.current;
+    const timer = window.setTimeout(async () => {
+      if (!isCurrent()) return;
+      try {
+        const response = await fetch(`/api/arr-language?instance=${encodeURIComponent(instance)}`, { cache: "no-store", signal: controller.signal });
+        const result = await response.json() as Data;
+        if (!response.ok || result.instance !== instance) throw new Error("Could not load language data for this instance");
+        if (!isCurrent()) return;
+        // A partial inventory cannot prove a language is absent.
+        if (result.complete && pendingPrune.current) {
+          const available = new Set(result.rows.flatMap((row) => row.languages));
+          setSelected((current) => current.filter((language) => available.has(language)));
+          pendingPrune.current = false;
+        }
+        setData(result);
+      } catch {
+        if (isCurrent()) setError("Could not load language data. Check the Arr instance settings and retry.");
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [id, instance]);
 
+  const instanceIndex = ARR_INSTANCE_DEFINITIONS.findIndex((item) => item.slug === instance);
+  const previous = instanceIndex > 0 ? ARR_INSTANCE_DEFINITIONS[instanceIndex - 1] : undefined;
+  const next = instanceIndex >= 0 ? ARR_INSTANCE_DEFINITIONS[instanceIndex + 1] : undefined;
+
+  const visibleData = data && data.instance === instance ? data : null;
   const languageOptions = useMemo(() => {
     const counts = new Map<string, number>(STANDARD_PREFERRED_LANGUAGES.map((language) => [language, 0]));
-    for (const row of data?.rows ?? []) {
+    for (const row of visibleData?.rows ?? []) {
       for (const language of new Set(row.languages)) {
         if (!language || language === UNKNOWN_AUDIO) continue;
         counts.set(language, (counts.get(language) ?? 0) + 1);
       }
     }
+    for (const language of selected) {
+      if (language && language !== UNKNOWN_AUDIO && !counts.has(language)) counts.set(language, 0);
+    }
     return [...counts].sort(([a], [b]) => a.localeCompare(b));
-  }, [data]);
-  const filtered = useMemo(() => filterLanguageRows(data?.rows ?? [], selected), [data, selected]);
+  }, [visibleData, selected]);
+  const filtered = useMemo(() => filterLanguageRows(visibleData?.rows ?? [], selected), [visibleData, selected]);
   const filteredGroups = useMemo(() => groupRows(filtered.missing), [filtered]);
   const unknownGroups = useMemo(() => groupRows(filtered.unknown), [filtered]);
 
   return <main className="flex h-full min-h-0 flex-col overflow-hidden">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-outline-variant/30 px-4 py-4 sm:px-6">
       <div><h1 className="text-xl font-bold text-on-surface">Arr Language</h1><p className="text-sm text-on-surface-variant">Find imported files missing your preferred audio languages.</p></div>
-      <div className="flex items-center gap-2"><label htmlFor="arr-language-instance" className="text-sm text-on-surface-variant">Instance</label>
-        <select id="arr-language-instance" value={instance} onChange={(event) => setInstance(event.target.value)} className="rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container px-3 py-2 text-sm text-on-surface">
-          {ARR_INSTANCE_DEFINITIONS.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}
-        </select>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
+          <label htmlFor="arr-language-instance" className="text-sm text-on-surface-variant">Instance</label>
+          <select id="arr-language-instance" value={instance} onChange={(event) => load(event.target.value)} className="min-w-0 rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container px-3 py-2 text-sm text-on-surface">
+            {ARR_INSTANCE_DEFINITIONS.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}
+          </select>
+          <button type="button" aria-label="Previous Arr" disabled={!previous} onClick={() => { if (previous) load(previous.slug); }} className="size-11 shrink-0 rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container text-on-surface disabled:opacity-50">&lt;</button>
+          <button type="button" aria-label="Next Arr" disabled={!next} onClick={() => { if (next) load(next.slug); }} className="size-11 shrink-0 rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container text-on-surface disabled:opacity-50">&gt;</button>
+        </div>
         <button type="button" onClick={() => void load()} disabled={loading} className="inline-flex items-center gap-2 rounded-[var(--radius-button)] bg-primary px-4 py-2 text-sm font-semibold text-on-primary disabled:opacity-50"><span className={`material-symbols-outlined text-lg ${loading ? "animate-spin" : ""}`}>refresh</span>{loading ? "Loading…" : "Refresh"}</button>
       </div>
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       {error && <div role="alert" className="mb-4 rounded-[var(--radius-card)] border border-error/30 bg-error/10 p-4 text-sm text-error">{error} <button className="ml-2 underline" onClick={() => void load()}>Retry</button></div>}
       {loading && <p role="status" className="text-sm text-on-surface-variant">Loading selected Arr instance…</p>}
-      {data && <>
-        {!data.complete && <div role="status" className="mb-4 rounded-[var(--radius-card)] border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-300">Some library groups could not be loaded ({data.failures.length}). Refresh to retry; results are incomplete.</div>}
-        {data.complete && data.rows.length === 0 && <p className="mb-4 text-sm text-on-surface-variant">Loaded successfully. No imported files were returned.</p>}
+      {visibleData && <>
+        {!visibleData.complete && <div role="status" className="mb-4 rounded-[var(--radius-card)] border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-300">Some library groups could not be loaded ({visibleData.failures.length}). Refresh to retry; results are incomplete.</div>}
+        {visibleData.complete && visibleData.rows.length === 0 && <p className="mb-4 text-sm text-on-surface-variant">Loaded successfully. No imported files were returned.</p>}
         <section aria-label="Preferred audio filter" className="mb-5 rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low p-4">
           <h2 className="mb-1 text-sm font-semibold text-on-surface">Preferred audio languages <span className="font-normal text-on-surface-variant">({selected.length ? `${filtered.missing.length} missing${filtered.unknown.length ? `, ${filtered.unknown.length} unknown audio` : ""}` : "select one or more"})</span></h2>
           <p className="mb-3 text-xs text-on-surface-variant">A file is hidden if any audio tag matches a selected language.</p>
@@ -74,14 +106,14 @@ export function ArrLanguagePage() {
               <h2 className="text-base font-semibold text-on-surface">Missing preferred audio <span className="font-normal text-on-surface-variant">({filtered.missing.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with usable audio tags that do not include any selected preferred language.</p>
             </div>
-            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={data.type} /> : <p className="text-sm text-on-surface-variant">{data.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
+            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={visibleData.type} /> : <p className="text-sm text-on-surface-variant">{visibleData.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
           </section>
           <section aria-label="Unknown audio" className="space-y-2">
             <div>
               <h2 className="text-base font-semibold text-on-surface">Unknown audio <span className="font-normal text-on-surface-variant">({filtered.unknown.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with no usable audio language metadata. These are not counted as missing preferred audio.</p>
             </div>
-            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={data.type} /> : <p className="text-sm text-on-surface-variant">No {data.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
+            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={visibleData.type} /> : <p className="text-sm text-on-surface-variant">No {visibleData.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
           </section>
         </div>}
       </>}

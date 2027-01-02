@@ -5,11 +5,66 @@ import { ArrLanguagePage } from "./arr-language-page";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; cleanup(); });
 
-function payload(instance: string, title: string) {
-  return { instance, type: "sonarr", complete: true, failures: [], rows: [{ id: title, title, group: "Show", groupId: "7", href: "http://arr/series/show", languages: ["eng", "jpn"] }] };
+function payload(instance: string, title: string, languages = ["eng", "jpn"]) {
+  return { instance, type: "sonarr", complete: true, failures: [], rows: [{ id: title, title, group: "Show", groupId: "7", href: "http://arr/series/show", languages }] };
 }
 
 describe("ArrLanguagePage", () => {
+  test("steps through the dropdown order without wrapping and keeps shared audio choices", async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
+      const languages = slug === "radarr" ? ["English", "French"] : ["English", "German"];
+      return Response.json(payload(slug, "Episode", languages));
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "Instance" });
+    const instances = Array.from(select.options, (option) => option.value);
+    const prev = screen.getByRole("button", { name: "Previous Arr" });
+    const next = screen.getByRole("button", { name: "Next Arr" });
+    expect(prev).toBeDisabled();
+    expect(next).toBeEnabled();
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /French/ }));
+    fireEvent.click(next);
+    expect(select.value).toBe(instances[1]);
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+
+    for (const slug of instances.slice(2)) {
+      fireEvent.click(next);
+      expect(select.value).toBe(slug);
+    }
+    expect(next).toBeDisabled();
+    expect(prev).toBeEnabled();
+    fireEvent.click(prev);
+    expect(select.value).toBe(instances.at(-2)!);
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+  });
+
+  test("keeps overlapping selections and drops absent languages on a completed instance switch", async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const instance = new URL(String(input), "http://local").searchParams.get("instance")!;
+      return Response.json(payload(instance, "Episode", instance === "radarr" ? ["English", "Japanese", "French"] : ["English", "German"]));
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    for (const language of [/English/, /Japanese/, /French/]) {
+      fireEvent.click(await screen.findByRole("checkbox", { name: language }));
+    }
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Japanese/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /German/ })).not.toBeChecked();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "radarr" } });
+    await screen.findByRole("checkbox", { name: /French/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /French/ })).not.toBeChecked();
+  });
+
   test("hides files with any preferred audio and distinguishes unknown tags", async () => {
     const files = [
       ["English and French", ["English", "French"]],
@@ -105,5 +160,139 @@ describe("ArrLanguagePage", () => {
     expect(screen.queryByRole("region", { name: /unknown audio/i })).toBeNull();
     expect(screen.queryByText("French film")).toBeNull();
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("prunes selections with no destination overlap, including empty results, and never resurrects them", async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
+      if (slug === "radarr") return Response.json(payload(slug, "Radarr fixture", ["English", "French"]));
+      if (slug === "sonarr") return Response.json(payload(slug, "Sonarr fixture", ["German"]));
+      return Response.json({ instance: slug, type: "radarr", complete: true, failures: [], rows: [] });
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /French/ }));
+    expect(screen.getByRole("region", { name: /missing preferred audio/i })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /German/ })).not.toBeChecked();
+    expect(screen.queryByRole("region", { name: /missing preferred audio/i })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "radarr" } });
+    await screen.findByRole("checkbox", { name: /French/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /French/ })).not.toBeChecked();
+    expect(screen.queryByRole("region", { name: /missing preferred audio/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /English/ }));
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "radarr4k" } });
+    await screen.findByText(/No imported files were returned/);
+    expect(screen.getByRole("checkbox", { name: /English/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: /missing preferred audio/i })).toBeNull();
+  });
+
+  test("ignores a deferred stale completed target during a rapid switch after an initial selection", async () => {
+    const pending = new Map<string, Array<(response: Response) => void>>();
+    globalThis.fetch = mock((input: string | URL | Request) => {
+      const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
+      return new Promise<Response>((resolve) => {
+        const resolvers = pending.get(slug) ?? [];
+        resolvers.push(resolve);
+        pending.set(slug, resolvers);
+      });
+    }) as unknown as typeof fetch;
+    const radarrPayload = (title: string) => ({
+      instance: "radarr", type: "radarr", complete: true, failures: [],
+      rows: [
+        { id: "fr", title: `${title} French`, group: "French", href: "/movie/fr", languages: ["French"] },
+        { id: "de", title: `${title} Missing`, group: "Missing", href: "/movie/de", languages: ["German"] },
+      ],
+    });
+    render(<ArrLanguagePage />);
+    await waitFor(() => expect(pending.get("radarr")?.length).toBe(1));
+    pending.get("radarr")![0](Response.json(radarrPayload("Initial Radarr")));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /French/ }));
+    expect(screen.getByText("Initial Radarr Missing")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    expect(screen.queryByText("Initial Radarr Missing")).toBeNull();
+    await waitFor(() => expect(pending.get("sonarr")?.length).toBe(1));
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "radarr" } });
+    pending.get("sonarr")![0](Response.json(payload("sonarr", "Stale Sonarr", ["German"])));
+    await waitFor(() => expect(pending.get("radarr")?.length).toBe(2));
+    pending.get("radarr")![1](Response.json(radarrPayload("Fresh Radarr")));
+    await screen.findByText("Fresh Radarr Missing");
+    expect(screen.getByRole("checkbox", { name: /French/ })).toBeChecked();
+    expect(screen.queryByText("Stale Sonarr")).toBeNull();
+  });
+
+  test("keeps selections through errors and partial results, then prunes on a complete retry", async () => {
+    let sonarrCalls = 0;
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
+      if (slug === "radarr") return Response.json(payload(slug, "Radarr fixture", ["English", "French"]));
+      sonarrCalls += 1;
+      if (sonarrCalls === 1) return Response.json({ error: "unavailable" }, { status: 500 });
+      if (sonarrCalls === 2) return Response.json({ instance: "sonarr", type: "sonarr", complete: false, failures: ["Series"], rows: [{ id: "partial", title: "Partial German", group: "Partial German", href: "/series/partial", languages: ["German"] }] });
+      return Response.json(payload("sonarr", "Final German", ["German"]));
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /French/ }));
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(/results are incomplete/);
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /French/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /German/ })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: /missing preferred audio/i })).toBeNull();
+  });
+
+  test("preserves deliberate selections on a same-instance refresh even when absent from refreshed rows", async () => {
+    let calls = 0;
+    globalThis.fetch = mock(async () => {
+      calls += 1;
+      return Response.json(calls === 1 ? payload("radarr", "First Radarr Missing", ["English", "French"]) : payload("radarr", "Second Radarr Missing", ["German"]));
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /French/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    await screen.findByRole("checkbox", { name: /German/ });
+    expect(screen.getByRole("checkbox", { name: /English/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /French/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /German/ })).not.toBeChecked();
+    expect(screen.getByRole("region", { name: /missing preferred audio/i })).toHaveTextContent("Second Radarr Missing");
+  });
+
+  test("switching immediately clears old inventory and disables refresh until the new instance loads", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
+      calls.push(slug);
+      return Response.json(payload(slug, slug === "radarr" ? "Old Radarr Missing" : "New Sonarr Missing", slug === "radarr" ? ["French"] : ["German"]));
+    }) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    expect(screen.getByText("Old Radarr Missing")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    expect(screen.queryByText("Old Radarr Missing")).toBeNull();
+    expect(screen.getByRole("button", { name: /Loading/ })).toBeDisabled();
+    await screen.findByRole("checkbox", { name: /German/ });
+    await waitFor(() => expect(calls).toEqual(["radarr", "sonarr"]));
+    expect(screen.queryByText("Old Radarr Missing")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
   });
 });
