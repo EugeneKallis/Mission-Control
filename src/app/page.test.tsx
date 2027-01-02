@@ -8,6 +8,7 @@ let connected = false;
 let liveLines = ["fixture output"];
 const originalFetch = globalThis.fetch;
 const fetchMock = mock<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>();
+let globalPins: { type: "lxc"; endpointId: number; vmid: number }[] = [];
 
 mock.module("@/components/toast-provider", () => ({ ToastProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>, useToast: () => ({ showToast: mock() }) }));
 mock.module("@/hooks/use-live-stream", () => ({
@@ -19,7 +20,7 @@ const { default: Home } = await import("./page");
 const macroGroups = [{ group: { id: 1, name: "Utilities", ord: 0 }, macros: [{ id: 42, name: "Cleanup", description: "Remove stale files", groupName: "Utilities", ord: 0, commands: "[]", isPinned: true }] }];
 
 beforeEach(() => {
-  localStorage.removeItem("mission-control:lxc-pins:v1");
+  globalPins = [];
   connected = true;
   liveLines = ["fixture output"];
   fetchMock.mockClear();
@@ -29,6 +30,7 @@ beforeEach(() => {
   layout.hidden = ["history"];
   layout.customizations.chat = { icon: "settings", color: "rose" };
   fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) === "/api/pve/pins") return Response.json({ pins: globalPins });
     if (String(input) === "/api/macros") return new Response(JSON.stringify(macroGroups), { status: 200 });
     if (String(input) === "/api/sidebar/layout") return new Response(JSON.stringify(layout), { status: 200 });
     if (String(input) === "/api/run/42" && init?.method === "POST") return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -62,7 +64,7 @@ test("shows only pinned macros and pinned LXC, with no page grid or unpinned mac
     { ...macroGroups[0].macros[0], isPinned: true },
     { ...macroGroups[0].macros[0], id: 43, name: "Unpinned utility", isPinned: false },
   ] }];
-  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  globalPins = [{ type: "lxc", endpointId: 1, vmid: 200 }];
   const fallback = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => String(input) === "/api/macros"
     ? Response.json(groups)
@@ -80,15 +82,22 @@ test("shows only pinned macros and pinned LXC, with no page grid or unpinned mac
   expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/status")).toBe(true);
 });
 
-test("does not poll Proxmox inventory when there are no LXC pins", async () => {
-  localStorage.removeItem("mission-control:lxc-pins:v1");
+test("does not poll Proxmox inventory when the shared API has no LXC pins", async () => {
   render(<Home />);
   await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/macros")).toBe(true));
   expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/status")).toBe(false);
 });
 
+test("does not import pre-existing browser pins", async () => {
+  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  render(<Home />);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/pins")).toBe(true));
+  expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/pve/status")).toBe(false);
+  expect(screen.queryByText("nginx-ct", { exact: true })).toBeNull();
+});
+
 test("does not offer actions for stale pins or stopped containers", async () => {
-  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200", "1:999"]));
+  globalPins = [{ type: "lxc", endpointId: 1, vmid: 200 }, { type: "lxc", endpointId: 1, vmid: 999 }];
   const fallback = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => String(input) === "/api/pve/status"
     ? Response.json({ endpoints: [{ id: 1, name: "Main Cluster", online: true, apiUrl: "https://pve.test", nodes: [{ node: "pve-1", status: "online", vms: [], containers: [{ vmid: 200, name: "stopped-ct", status: "stopped" }], storage: [] }] }], fetchedAt: "2027-01-01T00:00:00.000Z" })
@@ -102,7 +111,7 @@ test("does not offer actions for stale pins or stopped containers", async () => 
 });
 
 test("shares LXC restart confirmation, exact payload, and History result on Home", async () => {
-  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  globalPins = [{ type: "lxc", endpointId: 1, vmid: 200 }];
   const confirm = mock(() => true);
   window.confirm = confirm;
   const fallback = fetchMock.getMockImplementation()!;
@@ -129,7 +138,7 @@ test("shares LXC restart confirmation, exact payload, and History result on Home
 
 
 test("disables Home restart after inventory refresh fails while preserving the History link", async () => {
-  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+  globalPins = [{ type: "lxc", endpointId: 1, vmid: 200 }];
   window.confirm = mock(() => true);
   let statusCalls = 0;
   const fallback = fetchMock.getMockImplementation()!;
@@ -158,15 +167,16 @@ test("disables Home restart after inventory refresh fails while preserving the H
   expect(fetchMock.mock.calls.filter(([input]) => String(input) === "/api/pve/guests/restart")).toHaveLength(1);
 });
 
-test("shows independent empty, macro, and Proxmox failure states", async () => {
-  localStorage.setItem("mission-control:lxc-pins:v1", JSON.stringify(["1:200"]));
+test("shows macro failure independently of the shared pin state", async () => {
+  globalPins = [{ type: "lxc", endpointId: 1, vmid: 200 }];
   fetchMock.mockImplementation(async (input) => String(input) === "/api/macros"
     ? new Response("bad", { status: 500 })
-    : String(input) === "/api/pve/status" ? new Response("bad", { status: 503 }) : new Response("{}", { status: 200 }));
+    : String(input) === "/api/pve/status" ? new Response("bad", { status: 503 })
+      : String(input) === "/api/pve/pins" ? Response.json({ pins: globalPins }) : new Response("{}", { status: 200 }));
   render(<Home />);
   const dashboard = document.getElementById("home-panel-dashboard")!;
   await waitFor(() => expect(within(dashboard).getByText("Unable to load macros.")).toBeInTheDocument());
-  expect(within(dashboard).getByText("Unable to load pinned LXC containers.")).toBeInTheDocument();
+  expect(within(dashboard).getByText("No pinned LXC containers found. Pin containers in Proxmox to add them here.")).toBeInTheDocument();
   expect(within(dashboard).queryByRole("button", { name: /Restart/ })).toBeNull();
 });
 

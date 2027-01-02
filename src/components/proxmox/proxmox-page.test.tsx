@@ -209,8 +209,10 @@ afterEach(() => {
 const DEFAULT_ENDPOINTS = [
   { id: 1, name: "Main Cluster", apiUrl: "https://192.168.1.10:8006", apiToken: "", verifyTls: false, enabled: true, order: 0 },
 ];
+let globalPins: { type: "lxc"; endpointId: number; vmid: number }[] = [];
 
 function mockFetch(data: unknown, status = 200, endpoints = DEFAULT_ENDPOINTS) {
+  globalPins = [];
   globalThis.fetch = mock((url: string | URL | Request) => {
     const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
     let body: unknown;
@@ -220,6 +222,8 @@ function mockFetch(data: unknown, status = 200, endpoints = DEFAULT_ENDPOINTS) {
       body = endpoints;
     } else if (path.includes("/api/pve/thresholds")) {
       body = { config: { cpu: 80, memory: 80, storage: 80 }, defaults: { cpu: 80, memory: 80, storage: 80 } };
+    } else if (path.includes("/api/pve/pins")) {
+      body = { pins: globalPins };
     } else {
       body = [];
     }
@@ -284,7 +288,7 @@ test("identifies the endpoint and node in restart confirmation", async () => {
 test("runs in place, tracks the exact history, and reports terminal success without treating preparation errors as refresh failures", async () => {
   mockFetch(MOCK_SNAPSHOT);
   window.confirm = mock(() => true);
-  const fetchMock = mock((url: string | URL | Request) => {
+  const fetchMock = mock((url: string | URL | Request, init?: RequestInit) => {
     const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
     if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
     if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
@@ -378,12 +382,22 @@ test("shows failed terminal history and permits a deliberate retry", async () =>
 test("pins only LXC rows, restores pins after remount, and restarts the exact guest", async () => {
   mockFetch(MOCK_SNAPSHOT);
   window.confirm = mock(() => true);
-  const fetchMock = mock((url: string | URL | Request) => {
+  const fetchMock = mock((url: string | URL | Request, init?: RequestInit) => {
     const path = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    if (path.includes("/api/pve/pins")) {
+      if (init?.method === "PUT") {
+        const update = JSON.parse(String(init.body)) as { endpointId: number; vmid: number; pinned: boolean };
+        globalPins = update.pinned ? [...globalPins.filter((pin) => pin.endpointId !== update.endpointId || pin.vmid !== update.vmid), { type: "lxc", endpointId: update.endpointId, vmid: update.vmid }] : globalPins.filter((pin) => pin.endpointId !== update.endpointId || pin.vmid !== update.vmid);
+        return Promise.resolve(Response.json({ ...update, type: "lxc" }));
+      }
+      return Promise.resolve(Response.json({ pins: globalPins }));
+    }
     if (path.includes("/api/pve/status")) return Promise.resolve(new Response(JSON.stringify(MOCK_SNAPSHOT)));
     if (path.includes("/api/pve/endpoints")) return Promise.resolve(new Response(JSON.stringify(DEFAULT_ENDPOINTS)));
     if (path.includes("/api/pve/thresholds")) return Promise.resolve(new Response(JSON.stringify({ config: {} })));
     if (path.includes("/api/pve/guests/restart")) return Promise.resolve(new Response(JSON.stringify({ macroId: 42 })));
+    if (path === "/api/run/42?history=1") return Promise.resolve(Response.json({ historyId: 81 }));
+    if (path === "/api/history/81") return Promise.resolve(Response.json({ id: 81, status: "success" }));
     return Promise.resolve(new Response("[]"));
   });
   globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
@@ -417,8 +431,9 @@ test("pins only LXC rows, restores pins after remount, and restarts the exact gu
     method: "POST",
     body: JSON.stringify({ endpointId: 1, node: "pve-1", vmid: 200, type: "lxc" }),
   })));
+  await waitFor(() => expect(screen.getByRole("link", { name: "View history #81" })).toBeTruthy());
   fireEvent.click(unpinControl);
-  await waitFor(() => expect(screen.queryByRole("heading", { name: "Pinned LXC" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Pinned LXC" }) === null).toBe(true));
 });
 
 test("renders error state on fetch failure (no data)", async () => {

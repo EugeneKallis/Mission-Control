@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NodeCard, matchNodeQuery } from "./node-card";
 import { PinnedLxcSection } from "./pinned-lxc-section";
-import { readLxcPins, writeLxcPins } from "./lxc-pins";
+import { useLxcPins } from "./use-lxc-pins";
 import { useGuestRestartController } from "./use-guest-restart";
 import { EndpointSettings } from "./endpoint-settings";
 import { PveThresholdsModal } from "./pve-thresholds-modal";
@@ -59,7 +59,7 @@ export function ProxmoxPage() {
   const [thresholds, setThresholds] = useState<PveThresholds>(DEFAULT_PVE_THRESHOLDS);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [lxcPins, setLxcPins] = useState<string[]>(() => readLxcPins());
+  const { pins: lxcPins, loaded: pinsLoaded, error: pinsError, writeError: pinsWriteError, refresh: refreshPins, toggle: toggleLxcPin } = useLxcPins();
   const [breachOnly, setBreachOnly] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -114,11 +114,6 @@ export function ProxmoxPage() {
 
   const { actionError, restartStates, restartGuest } = useGuestRestartController(fetchStatus, toast);
 
-  const updateLxcPins = useCallback((next: string[]) => {
-    setLxcPins(next);
-    writeLxcPins(next);
-  }, []);
-
   // Poll status every 30s
   useEffect(() => {
     const interval = setInterval(fetchStatus, 30_000);
@@ -144,10 +139,6 @@ export function ProxmoxPage() {
       .map((guest) => ({ ep, node, guest, endpointName: endpoints.find((item) => item.id === ep.id)?.name ?? ep.name })),
   )), [status, endpoints, lxcPins]);
 
-  const toggleLxcPin = useCallback((endpointId: number, vmid: number) => {
-    const id = `${endpointId}:${vmid}`;
-    updateLxcPins(lxcPins.includes(id) ? lxcPins.filter((pin) => pin !== id) : [...lxcPins, id]);
-  }, [lxcPins, updateLxcPins]);
   const breachCount = hasEndpoints ? countPveAlerts(status.endpoints, thresholds).count : 0;
   const showBreachFilter = hasEndpoints && breachCount > 0;
 
@@ -368,6 +359,10 @@ export function ProxmoxPage() {
           onRestart={restartGuest}
           showOutcome={false}
         />
+        {!pinsLoaded && !pinsError && <p role="status" className="text-xs text-on-surface-variant">Loading Proxmox pins…</p>}
+        {pinsError && <p role="alert" className="text-xs text-error">{pinsError}</p>}
+        {pinsError && <button type="button" onClick={() => void refreshPins()} className="text-xs text-primary underline">Retry pin loading</button>}
+        {pinsWriteError && <p role="alert" className="text-xs text-error">{pinsWriteError}</p>}
         {loading ? (
           <div className="flex items-center justify-center h-32 text-on-surface-variant text-sm">
             Loading cluster status...
@@ -454,6 +449,7 @@ export function ProxmoxPage() {
                       isRestarting={(guest) => restartStates[`${ep.id}:${guest.type}:${guest.vmid}`]?.state === "running"}
                       isRestartBlocked={(guest) => restartStates[`${ep.id}:${guest.type}:${guest.vmid}`]?.state === "unknown"}
                       pinnedLxc={lxcPins.filter((pin) => pin.startsWith(`${ep.id}:`)).map((pin) => pin.slice(`${ep.id}:`.length))}
+                      pinsReady={pinsLoaded}
                       onToggleLxcPin={(vmid) => toggleLxcPin(ep.id, vmid)}
                     />
                   ))

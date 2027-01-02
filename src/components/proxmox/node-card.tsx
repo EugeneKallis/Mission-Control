@@ -21,6 +21,7 @@ interface NodeCardProps {
   breachOnly?: boolean;
   onRestartGuest?: (request: GuestRestartRequest) => void;
   pinnedLxc?: string[];
+  pinsReady?: boolean;
   onToggleLxcPin?: (vmid: number) => void;
   isRestarting?: (guest: PveGuest) => boolean;
   isRestartBlocked?: (guest: PveGuest) => boolean;
@@ -284,6 +285,7 @@ function GuestRow({
   onTogglePin,
   restarting = false,
   blocked = false,
+  pinsReady = true,
 }: {
   guest: PveGuest;
   nodeName: string;
@@ -293,6 +295,7 @@ function GuestRow({
   onTogglePin?: (vmid: number) => void;
   restarting?: boolean;
   blocked?: boolean;
+  pinsReady?: boolean;
 }) {
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const alerts = guest.status === "running" ? guestAlerts(guest, effectiveThresholds) : [];
@@ -301,7 +304,7 @@ function GuestRow({
     <div role="row" className={`flex items-center gap-0 px-1 py-2.5 @[30rem]/guest-table:gap-3 @[30rem]/guest-table:px-4 hover:bg-surface-container/50 rounded-[var(--radius-button)] transition-colors ${alertClass}`}>
       {guest.type === "lxc" && onTogglePin && (
         <span role="cell" className="w-8 shrink-0 text-left">
-          <button type="button" onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-button)] transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${pinned ? "text-primary" : "text-on-surface-variant"}`}>
+          <button type="button" disabled={!pinsReady} onClick={() => onTogglePin(guest.vmid)} aria-label={`${pinned ? "Unpin" : "Pin"} LXC container ${guest.name} (${guest.vmid})`} className={`inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-button)] transition-colors hover:bg-primary/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50 ${pinned ? "text-primary" : "text-on-surface-variant"}`}>
             <span className="material-symbols-outlined text-lg" aria-hidden="true">push_pin</span>
           </button>
         </span>
@@ -409,6 +412,7 @@ function GuestTable({
   thresholds,
   onRestartGuest,
   pinnedLxc,
+  pinsReady,
   onToggleLxcPin,
   isRestarting,
   isRestartBlocked,
@@ -422,6 +426,7 @@ function GuestTable({
   thresholds?: PveThresholds;
   onRestartGuest?: (request: GuestRestartRequest) => void;
   pinnedLxc?: string[];
+  pinsReady?: boolean;
   onToggleLxcPin?: (vmid: number) => void;
   isRestarting?: (guest: PveGuest) => boolean;
   isRestartBlocked?: (guest: PveGuest) => boolean;
@@ -442,13 +447,13 @@ function GuestTable({
       {guests.length === 0 ? (
         <p className="text-on-surface-variant text-sm py-4 text-center">{emptyText}</p>
       ) : (
-        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} pinned={pinnedLxc?.includes(String(guest.vmid)) ?? false} onTogglePin={onToggleLxcPin} restarting={isRestarting?.(guest)} blocked={isRestartBlocked?.(guest)} />)
+        guests.map((guest) => <GuestRow key={guest.vmid} guest={guest} nodeName={nodeName} thresholds={thresholds} onRestartGuest={onRestartGuest} pinned={pinnedLxc?.includes(String(guest.vmid)) ?? false} onTogglePin={onToggleLxcPin} pinsReady={pinsReady} restarting={isRestarting?.(guest)} blocked={isRestartBlocked?.(guest)} />)
       )}
     </div>
   );
 }
 
-export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest, pinnedLxc, onToggleLxcPin, isRestarting, isRestartBlocked }: NodeCardProps) {
+export function NodeCard({ node, endpointName, query = "", thresholds, breachOnly = false, onRestartGuest, pinnedLxc, pinsReady, onToggleLxcPin, isRestarting, isRestartBlocked }: NodeCardProps) {
   const id = useId();
   const effectiveThresholds = thresholds ?? DEFAULT_PVE_THRESHOLDS;
   const [expanded, setExpanded] = useState(true);
@@ -721,6 +726,7 @@ export function NodeCard({ node, endpointName, query = "", thresholds, breachOnl
                     emptyText={breachOnly ? "No LXC containers are breaching thresholds" : queryActive ? "No LXC containers match the search" : "No LXC containers on this node"}
                     nodeName={n.node}
                     pinnedLxc={pinnedLxc}
+                    pinsReady={pinsReady}
                     onToggleLxcPin={onToggleLxcPin}
                     thresholds={thresholds}
                     onRestartGuest={onRestartGuest}

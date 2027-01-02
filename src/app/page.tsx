@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useLiveStream } from "@/hooks/use-live-stream";
 import { useToast } from "@/components/toast-provider";
 import { PinnedLxcSection } from "@/components/proxmox/pinned-lxc-section";
-import { readLxcPins, writeLxcPins } from "@/components/proxmox/lxc-pins";
+import { useLxcPins } from "@/components/proxmox/use-lxc-pins";
 import { useGuestRestartController } from "@/components/proxmox/use-guest-restart";
 import type { PveClusterStatus } from "@/components/proxmox/proxmox-types";
 import type { GroupWithMacros, Macro } from "@/types";
@@ -43,7 +43,7 @@ export default function Home() {
   const [groupedMacros, setGroupedMacros] = useState<GroupWithMacros[]>([]);
   const [macroLoading, setMacroLoading] = useState(true);
   const [macroError, setMacroError] = useState(false);
-  const [lxcPins, setLxcPins] = useState<string[]>([]);
+  const { pins: lxcPins, loaded: pinsLoaded, error: pinsError, writeError: pinsWriteError, refresh: refreshPins, toggle: toggleLxcPin } = useLxcPins();
   const [pveStatus, setPveStatus] = useState<PveClusterStatus | null>(null);
   const [pveLoading, setPveLoading] = useState(false);
   const [pveError, setPveError] = useState(false);
@@ -71,15 +71,6 @@ export default function Home() {
     return () => window.removeEventListener("macros:updated", refresh);
   }, [loadMacros]);
 
-  useEffect(() => {
-    setLxcPins(readLxcPins());
-    const syncPins = (event: StorageEvent) => {
-      if (event.key === "mission-control:lxc-pins:v1") setLxcPins(readLxcPins());
-    };
-    window.addEventListener("storage", syncPins);
-    return () => window.removeEventListener("storage", syncPins);
-  }, []);
-
   const loadPveStatus = useCallback(async () => {
     try {
       const response = await fetch("/api/pve/status");
@@ -95,7 +86,8 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (lxcPins.length === 0) {
+    if (!pinsLoaded || lxcPins.length === 0) {
+      if (!pinsLoaded) return;
       setPveStatus(null);
       setPveError(false);
       setPveLoading(false);
@@ -105,7 +97,7 @@ export default function Home() {
     void loadPveStatus();
     const interval = setInterval(() => { void loadPveStatus(); }, 30_000);
     return () => clearInterval(interval);
-  }, [lxcPins.length > 0, loadPveStatus]);
+  }, [pinsLoaded, lxcPins.length > 0, loadPveStatus]);
 
   const runMacro = useCallback((macroId: number) => {
     setActiveView("terminal");
@@ -162,12 +154,6 @@ export default function Home() {
     node.containers.filter((guest) => lxcPins.includes(`${endpoint.id}:${guest.vmid}`))
       .map((guest) => ({ endpointId: endpoint.id, endpointName: endpoint.name, node: node.node, vmid: guest.vmid, name: guest.name, status: guest.status })),
   )), [pveStatus, lxcPins]);
-  const toggleLxcPin = useCallback((endpointId: number, vmid: number) => {
-    const id = `${endpointId}:${vmid}`;
-    const next = lxcPins.includes(id) ? lxcPins.filter((pin) => pin !== id) : [...lxcPins, id];
-    setLxcPins(next);
-    writeLxcPins(next);
-  }, [lxcPins]);
 
   return (
     <AppShell noScroll>
@@ -190,6 +176,10 @@ export default function Home() {
               </section>
             )}
             <section aria-label="Pinned LXC containers">
+              {!pinsLoaded && !pinsError && <p role="status" className="text-xs text-on-surface-variant">Loading pinned LXC containers…</p>}
+              {pinsError && <p role="alert" className="text-xs text-error">{pinsError}</p>}
+              {pinsError && <Button type="button" onClick={() => void refreshPins()}>Retry pin loading</Button>}
+              {pinsWriteError && <p role="alert" className="text-xs text-error">{pinsWriteError}</p>}
               {pveLoading && <p className="text-xs text-on-surface-variant">Loading pinned LXC containers…</p>}
               {pveError && <div className="flex items-center gap-3 text-xs text-error">Unable to load pinned LXC containers.<Button type="button" onClick={() => { setPveLoading(true); void loadPveStatus(); }}>Retry</Button></div>}
               {!pveLoading && !pveError && lxcPins.length > 0 && pinnedLxc.length === 0 && <p className="text-xs text-on-surface-variant">No pinned LXC containers found. Pin containers in Proxmox to add them here.</p>}
