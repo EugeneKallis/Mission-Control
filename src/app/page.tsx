@@ -176,16 +176,16 @@ export default function Home() {
               </section>
             )}
             <section aria-label="Pinned LXC containers">
-              {!pinsLoaded && !pinsError && <p role="status" className="text-xs text-on-surface-variant">Loading pinned LXC containers…</p>}
-              {pinsError && <p role="alert" className="text-xs text-error">{pinsError}</p>}
+              {!pinsLoaded && !pinsError && <p role="status" className="text-sm text-on-surface-variant">Loading pinned LXC containers…</p>}
+              {pinsError && <p role="alert" className="text-sm text-error">{pinsError}</p>}
               {pinsError && <Button type="button" onClick={() => void refreshPins()}>Retry pin loading</Button>}
-              {pinsWriteError && <p role="alert" className="text-xs text-error">{pinsWriteError}</p>}
-              {pveLoading && <p className="text-xs text-on-surface-variant">Loading pinned LXC containers…</p>}
-              {pveError && <div className="flex items-center gap-3 text-xs text-error">Unable to load pinned LXC containers.<Button type="button" onClick={() => { setPveLoading(true); void loadPveStatus(); }}>Retry</Button></div>}
-              {!pveLoading && !pveError && lxcPins.length > 0 && pinnedLxc.length === 0 && <p className="text-xs text-on-surface-variant">No pinned LXC containers found. Pin containers in Proxmox to add them here.</p>}
+              {pinsWriteError && <p role="alert" className="text-sm text-error">{pinsWriteError}</p>}
+              {pveLoading && <p className="text-sm text-on-surface-variant">Loading pinned LXC containers…</p>}
+              {pveError && <div className="flex items-center gap-3 text-sm text-error">Unable to load pinned LXC containers.<Button type="button" onClick={() => { setPveLoading(true); void loadPveStatus(); }}>Retry</Button></div>}
+              {!pveLoading && !pveError && lxcPins.length > 0 && pinnedLxc.length === 0 && <p className="text-sm text-on-surface-variant">No pinned LXC containers found. Pin containers in Proxmox to add them here.</p>}
               <PinnedLxcSection rows={pinnedLxc} restartStates={restartStates} onUnpin={toggleLxcPin} onRestart={restartGuest} allowRestart={!pveLoading && !pveError} showOutcome={false} />
-              {actionError && <p role="alert" className="mt-2 text-xs text-error">Restart unavailable: {actionError}</p>}
-              {Object.entries(restartStates).map(([key, result]) => <p key={key} role={result.state === "running" ? "status" : undefined} aria-live={result.state === "running" ? "polite" : undefined} className={`mt-2 text-xs ${result.state === "success" ? "text-success" : result.state === "running" ? "text-on-surface-variant" : "text-error"}`}>
+              {actionError && <p role="alert" className="mt-2 text-sm text-error">Restart unavailable: {actionError}</p>}
+              {Object.entries(restartStates).map(([key, result]) => <p key={key} role={result.state === "running" ? "status" : undefined} aria-live={result.state === "running" ? "polite" : undefined} className={`mt-2 text-sm ${result.state === "success" ? "text-success" : result.state === "running" ? "text-on-surface-variant" : "text-error"}`}>
                 {result.state === "running" ? `Restart running for ${result.guestName}${result.historyId ? ` (history #${result.historyId})` : "…"}` : result.state === "success" ? `${result.guestName}: restart completed` : result.state === "failed" ? `${result.guestName}: restart failed` : `${result.guestName}: restart outcome unknown; duplicate restart blocked`}
                 {result.historyId && <> · <a className="underline" href={`/history/${result.historyId}`}>View history #{result.historyId}</a></>}
               </p>)}
