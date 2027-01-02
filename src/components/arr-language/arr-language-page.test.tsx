@@ -10,6 +10,36 @@ function payload(instance: string, title: string, languages = ["eng", "jpn"]) {
 }
 
 describe("ArrLanguagePage", () => {
+  test("expands and collapses both displayed Sonarr result sections without touching filtered groups", async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const instance = new URL(String(input), "http://local").searchParams.get("instance")!;
+      return Response.json({
+        instance, type: "sonarr", complete: true, failures: [],
+        rows: [
+          { id: "fr", groupId: "1", group: "Shared series", title: "French episode", href: "#", languages: ["French"] },
+          { id: "und", groupId: "1", group: "Shared series", title: "Untagged episode", href: "#", languages: ["Unknown"] },
+          { id: "en", groupId: "2", group: "Filtered series", title: "English episode", href: "#", languages: ["English"] },
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const { container } = render(<ArrLanguagePage />);
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    const english = await screen.findByRole("checkbox", { name: /English/ });
+    expect(screen.queryByRole("button", { name: "Expand All" })).toBeNull();
+    fireEvent.click(english);
+    const groups = () => Array.from(container.querySelectorAll("details"), (group) => group.open);
+    expect(groups()).toEqual([false, false]);
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(groups()).toEqual([true, true]);
+    expect(screen.queryByText("Filtered series")).toBeNull();
+    expect(english).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(groups()).toEqual([false, false]);
+    expect(screen.getByRole("button", { name: "Expand All" })).toBeInTheDocument();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
   test("steps through the dropdown order without wrapping and keeps shared audio choices", async () => {
     globalThis.fetch = mock(async (input: string | URL | Request) => {
       const slug = new URL(String(input), "http://local").searchParams.get("instance")!;
@@ -294,5 +324,46 @@ describe("ArrLanguagePage", () => {
     await waitFor(() => expect(calls).toEqual(["radarr", "sonarr"]));
     expect(screen.queryByText("Old Radarr Missing")).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /French/ })).toBeNull();
+  });
+
+  test("updates the bulk label from an individual details toggle and omits it for Radarr", async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const instance = new URL(String(input), "http://local").searchParams.get("instance")!;
+      return Response.json(instance === "radarr"
+        ? { instance, type: "radarr", complete: true, failures: [], rows: [
+            { id: "en", title: "English film", group: "English film", href: "/movie/en", languages: ["English"] },
+            { id: "fr", title: "French film", group: "French film", href: "/movie/fr", languages: ["French"] },
+            { id: "unk", title: "Untagged film", group: "Untagged film", href: "/movie/unk", languages: ["Unknown"] },
+          ] }
+        : { instance, type: "sonarr", complete: true, failures: [], rows: [
+            { id: "en", title: "English episode", group: "Filtered series", groupId: "2", href: "#", languages: ["English"] },
+            { id: "fr", title: "French episode", group: "Shared series", groupId: "1", href: "#", languages: ["French"] },
+            { id: "und", title: "Untagged episode", group: "Shared series", groupId: "1", href: "#", languages: ["Unknown"] },
+          ] });
+    }) as unknown as typeof fetch;
+    const { container } = render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /English/ }));
+    expect(screen.getByText("French film")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Expand All" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Collapse All" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    await screen.findByRole("button", { name: "Expand All" });
+    const groups = () => Array.from(container.querySelectorAll("details"));
+    const toggle = (index: number, open: boolean) => {
+      const group = groups()[index]!;
+      group.open = open;
+      fireEvent(group, new Event("toggle", { bubbles: true }));
+    };
+    expect(groups().map((group) => group.open)).toEqual([false, false]);
+    toggle(0, true);
+    expect(groups().map((group) => group.open)).toEqual([true, false]);
+    expect(screen.getByRole("button", { name: "Expand All" })).toBeInTheDocument();
+    toggle(1, true);
+    expect(groups().map((group) => group.open)).toEqual([true, true]);
+    expect(screen.getByRole("button", { name: "Collapse All" })).toBeInTheDocument();
+    toggle(0, false);
+    expect(groups().map((group) => group.open)).toEqual([false, true]);
+    expect(screen.getByRole("button", { name: "Expand All" })).toBeInTheDocument();
   });
 });

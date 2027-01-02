@@ -10,6 +10,7 @@ export function ArrLanguagePage() {
   const [{ instance, id }, setRequest] = useState({ instance: ARR_INSTANCE_DEFINITIONS[0].slug, id: 0 });
   const [data, setData] = useState<Data | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const requestId = useRef(0);
@@ -20,6 +21,7 @@ export function ArrLanguagePage() {
     setRequest({ instance: next, id: ++requestId.current });
     setLoading(true);
     setData(null);
+    setOpenGroups({});
     setError("");
   };
 
@@ -73,6 +75,24 @@ export function ArrLanguagePage() {
   const filtered = useMemo(() => filterLanguageRows(visibleData?.rows ?? [], selected), [visibleData, selected]);
   const filteredGroups = useMemo(() => groupRows(filtered.missing), [filtered]);
   const unknownGroups = useMemo(() => groupRows(filtered.unknown), [filtered]);
+  const visibleGroupKeys = useMemo(() => visibleData?.type === "sonarr" && selected.length > 0
+    ? [
+        ...filteredGroups.map(([groupId]) => `missing:${groupId}`),
+        ...unknownGroups.map(([groupId]) => `unknown:${groupId}`),
+      ]
+    : [], [visibleData, selected.length, filteredGroups, unknownGroups]);
+  const allGroupsOpen = visibleGroupKeys.length > 0 && visibleGroupKeys.every((key) => openGroups[key]);
+  const setGroupOpen = (key: string, open: boolean) => {
+    setOpenGroups((current) => current[key] === open ? current : { ...current, [key]: open });
+  };
+  const toggleAllGroups = () => {
+    const open = !allGroupsOpen;
+    setOpenGroups((current) => {
+      const updated = { ...current };
+      for (const key of visibleGroupKeys) updated[key] = open;
+      return updated;
+    });
+  };
 
   return <main className="flex h-full min-h-0 flex-col overflow-hidden">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-outline-variant/30 px-4 py-4 sm:px-6">
@@ -101,19 +121,22 @@ export function ArrLanguagePage() {
           <div className="flex flex-wrap gap-2">{languageOptions.map(([language, count]) => <label key={language} className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-sm ${selected.includes(language) ? "border-primary/50 bg-primary/15 text-primary" : "border-outline-variant/40 text-on-surface-variant"}`}><input type="checkbox" checked={selected.includes(language)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, language] : current.filter((value) => value !== language))} />{language}<span className="opacity-70">{count}</span></label>)}</div>
         </section>
         {selected.length > 0 && <div className="space-y-5">
+          {visibleData.type === "sonarr" && visibleGroupKeys.length > 0 && <div>
+            <button type="button" onClick={toggleAllGroups} className="rounded-[var(--radius-button)] border border-outline-variant/50 bg-surface-container px-3 py-2 text-sm text-on-surface">{allGroupsOpen ? "Collapse All" : "Expand All"}</button>
+          </div>}
           <section aria-label="Missing preferred audio" className="space-y-2">
             <div>
               <h2 className="text-base font-semibold text-on-surface">Missing preferred audio <span className="font-normal text-on-surface-variant">({filtered.missing.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with usable audio tags that do not include any selected preferred language.</p>
             </div>
-            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={visibleData.type} /> : <p className="text-sm text-on-surface-variant">{visibleData.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
+            {filtered.missing.length ? <GroupedRows groups={filteredGroups} type={visibleData.type} section="missing" openGroups={openGroups} onToggleGroup={setGroupOpen} /> : <p className="text-sm text-on-surface-variant">{visibleData.complete ? "No imported files are missing the selected preferred languages." : "No loaded files are missing the selected preferred languages."}</p>}
           </section>
           <section aria-label="Unknown audio" className="space-y-2">
             <div>
               <h2 className="text-base font-semibold text-on-surface">Unknown audio <span className="font-normal text-on-surface-variant">({filtered.unknown.length})</span></h2>
               <p className="text-xs text-on-surface-variant">Files with no usable audio language metadata. These are not counted as missing preferred audio.</p>
             </div>
-            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={visibleData.type} /> : <p className="text-sm text-on-surface-variant">No {visibleData.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
+            {filtered.unknown.length ? <GroupedRows groups={unknownGroups} type={visibleData.type} section="unknown" openGroups={openGroups} onToggleGroup={setGroupOpen} /> : <p className="text-sm text-on-surface-variant">No {visibleData.complete ? "imported" : "loaded"} files have unknown audio metadata.</p>}
           </section>
         </div>}
       </>}
@@ -132,13 +155,16 @@ function groupRows(rows: ArrLanguageRow[]) {
   return [...result];
 }
 
-function GroupedRows({ groups, type }: { groups: Array<[string, ArrLanguageRow[]]>; type: Data["type"] }) {
-  return <div className="space-y-2">{groups.map(([groupId, rows]) => type === "sonarr" ? (
-    <details key={groupId} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low">
-      <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 font-semibold text-on-surface"><span>{rows[0].group} <span className="text-sm font-normal text-on-surface-variant">({rows.length})</span></span><a href={rows[0].href} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary hover:underline" onClick={(event) => event.stopPropagation()}>Open in Sonarr</a></summary>
-      <div className="divide-y divide-outline-variant/20 border-t border-outline-variant/20">{rows.map((row) => <Row key={row.id} row={row} />)}</div>
-    </details>
-  ) : rows.map((row) => <article key={row.id} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low"><Row row={row} /></article>))}</div>;
+function GroupedRows({ groups, type, section, openGroups, onToggleGroup }: { groups: Array<[string, ArrLanguageRow[]]>; type: Data["type"]; section: "missing" | "unknown"; openGroups: Record<string, boolean>; onToggleGroup: (key: string, open: boolean) => void }) {
+  return <div className="space-y-2">{groups.map(([groupId, rows]) => {
+    const key = `${section}:${groupId}`;
+    return type === "sonarr" ? (
+      <details key={groupId} open={Boolean(openGroups[key])} onToggle={(event) => onToggleGroup(key, event.currentTarget.open)} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low">
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 font-semibold text-on-surface"><span>{rows[0].group} <span className="text-sm font-normal text-on-surface-variant">({rows.length})</span></span><a href={rows[0].href} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary hover:underline" onClick={(event) => event.stopPropagation()}>Open in Sonarr</a></summary>
+        <div className="divide-y divide-outline-variant/20 border-t border-outline-variant/20">{rows.map((row) => <Row key={row.id} row={row} />)}</div>
+      </details>
+    ) : rows.map((row) => <article key={row.id} className="rounded-[var(--radius-card)] border border-outline-variant/30 bg-surface-container-low"><Row row={row} /></article>);
+  })}</div>;
 }
 
 function Row({ row }: { row: ArrLanguageRow }) {
