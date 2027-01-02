@@ -402,4 +402,141 @@ describe("ArrLanguagePage", () => {
     expect(groups().map((group) => group.open)).toEqual([false, true]);
     expect(screen.getByRole("button", { name: "Expand All" })).toBeInTheDocument();
   });
+
+  test("shows Delete flagged files only for complete Sonarr Missing groups and previews exact shared episodes", async () => {
+    let previewBody: unknown = null;
+    let confirmBody: unknown = null;
+    const sonarrRows = [
+      { id: "7-20", title: "S02E02 · French", group: "Show", groupId: "7", href: "#", languages: ["French"] },
+      { id: "7-30", title: "S02E03 · Unknown", group: "Show", groupId: "7", href: "#", languages: ["Unknown"] },
+      { id: "8-40", title: "S01E01 · Only Unknown", group: "Only Unknown", groupId: "8", href: "#", languages: ["Unknown"] },
+      { id: "9-60", title: "S01E07 · Match", group: "Match", groupId: "9", href: "#", languages: ["English"] },
+    ];
+    const preview = {
+      previewId: "p-1", instance: "sonarr", series: { id: 7, title: "Show" }, languages: ["English"],
+      files: [
+        { id: 2, relativePath: "S02E02 - French.mkv", episodes: [{ id: 20, seasonNumber: 2, episodeNumber: 2, title: "French" }], languages: ["French"] },
+        { id: 5, relativePath: "S02E05 - Shared.mkv", episodes: [
+          { id: 50, seasonNumber: 2, episodeNumber: 5, title: "Shared one" },
+          { id: 51, seasonNumber: 2, episodeNumber: 6, title: "Shared two" },
+        ], languages: ["French"] },
+      ],
+      skipped: [{ id: 6, relativePath: "Orphan.mkv", reason: "No attached episodes" }],
+      counts: { files: 2, episodes: 3 },
+      warnings: { permanentDeletion: true, deleteEmptyFolders: true, autoUnmonitorOnDelete: true },
+      expiresAt: "2027-01-02T00:00:00.000Z",
+    };
+    const report = {
+      previewId: "p-1", instance: "sonarr", series: { id: 7, title: "Show" }, requested: 2,
+      outcomes: [
+        { ...preview.files[0], status: "removed" },
+        { ...preview.files[1], status: "failed" },
+      ],
+      counts: { removed: 1, failed: 1, unknown: 0 },
+      readbackComplete: true,
+    };
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input), "http://local");
+      if (url.pathname === "/api/arr-language") {
+        const instance = url.searchParams.get("instance")!;
+        return Response.json(instance === "sonarr"
+          ? { instance, type: "sonarr", complete: true, failures: [], rows: sonarrRows }
+          : { instance, type: "radarr", complete: true, failures: [], rows: [{ id: "m", title: "French film", group: "French film", href: "#", languages: ["French"] }] });
+      }
+      if (url.pathname === "/api/arr-language/deletions/preview" && init?.method === "POST") {
+        previewBody = JSON.parse(String(init.body));
+        return Response.json(preview);
+      }
+      if (url.pathname === "/api/arr-language/deletions/confirm" && init?.method === "POST") {
+        confirmBody = JSON.parse(String(init.body));
+        return Response.json(report);
+      }
+      throw new Error(`unexpected fetch ${url.pathname}`);
+    }) as unknown as typeof fetch;
+
+    render(<ArrLanguagePage />);
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^English/ }));
+    expect(screen.queryByRole("button", { name: /Delete flagged files/ })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    const deleteButton = await screen.findByRole("button", { name: "Delete flagged files for Show" });
+    expect(screen.getAllByRole("button", { name: /Delete flagged files/ })).toHaveLength(1);
+    expect(deleteButton.closest("details")?.open).toBe(false);
+    fireEvent.click(deleteButton);
+
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Confirm file deletion" })).toBeInTheDocument());
+    expect(previewBody).toEqual({ instance: "sonarr", seriesId: 7, languages: ["English"] });
+    const dialog = screen.getByRole("dialog", { name: "Confirm file deletion" });
+    expect(dialog).toHaveTextContent("Instance: Sonarr");
+    expect(dialog).toHaveTextContent("Series: Show");
+    expect(dialog).toHaveTextContent("Selected languages: English");
+    expect(dialog).toHaveTextContent("S02E02 - French.mkv");
+    expect(dialog).toHaveTextContent("S02E05 - Shared.mkv");
+    expect(dialog).toHaveTextContent("S02E05 · Shared one");
+    expect(dialog).toHaveTextContent("S02E06 · Shared two");
+    expect(dialog).toHaveTextContent("Orphan.mkv: No attached episodes");
+    expect(dialog).toHaveTextContent("Permanent removal: no recycle bin");
+    expect(dialog).toHaveTextContent("Empty folders will be deleted");
+    expect(dialog).toHaveTextContent("Sonarr is configured to unmonitor");
+    expect(dialog).toHaveTextContent("No search is started. RSS may reacquire monitored missing episodes.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 flagged files" }));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Deletion result" })).toBeInTheDocument());
+    expect(confirmBody).toEqual({ previewId: "p-1" });
+    const resultDialog = screen.getByRole("dialog", { name: "Deletion result" });
+    expect(resultDialog).toHaveTextContent("Removed: 1 · Failed: 1 · Unknown: 0");
+    expect(resultDialog).toHaveTextContent("S02E02 - French.mkv");
+    expect(resultDialog).toHaveTextContent("removed");
+    expect(resultDialog).toHaveTextContent("failed");
+    expect(resultDialog).toHaveTextContent("No search is started. RSS may reacquire monitored missing episodes.");
+  });
+
+  test("shows a stale confirmation message without claiming deletion", async () => {
+    let confirmCalls = 0;
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input), "http://local");
+      if (url.pathname === "/api/arr-language") {
+        return Response.json({
+          instance: "sonarr", type: "sonarr", complete: true, failures: [],
+          rows: [{ id: "7-20", title: "S02E02 · French", group: "Show", groupId: "7", href: "#", languages: ["French"] }],
+        });
+      }
+      if (url.pathname === "/api/arr-language/deletions/preview" && init?.method === "POST") {
+        return Response.json({
+          previewId: "p-stale", instance: "sonarr", series: { id: 7, title: "Show" }, languages: ["English"],
+          files: [{ id: 2, relativePath: "S02E02 - French.mkv", episodes: [{ id: 20, seasonNumber: 2, episodeNumber: 2, title: "French" }], languages: ["French"] }],
+          skipped: [], counts: { files: 1, episodes: 1 },
+          warnings: { permanentDeletion: false, deleteEmptyFolders: false, autoUnmonitorOnDelete: false },
+          expiresAt: "2027-01-02T00:00:00.000Z",
+        });
+      }
+      if (url.pathname === "/api/arr-language/deletions/confirm" && init?.method === "POST") {
+        confirmCalls += 1;
+        return Response.json({ error: "Preview is stale or expired" }, { status: 409 });
+      }
+      throw new Error(`unexpected fetch ${url.pathname}`);
+    }) as unknown as typeof fetch;
+
+    render(<ArrLanguagePage />);
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^English/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete flagged files for Show" }));
+    await screen.findByRole("button", { name: "Delete 1 flagged files" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete 1 flagged files" }));
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Deletion error" })).toBeInTheDocument());
+    expect(confirmCalls).toBe(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("This preview is stale. Nothing was deleted.");
+    expect(screen.queryByRole("dialog", { name: "Deletion result" })).toBeNull();
+  });
+
+  test("disables deletion triggers when the Sonarr inventory is incomplete", async () => {
+    globalThis.fetch = mock(async () => Response.json({
+      instance: "sonarr", type: "sonarr", complete: false, failures: ["Show"],
+      rows: [{ id: "7-20", title: "S02E02 · French", group: "Show", groupId: "7", href: "#", languages: ["French"] }],
+    })) as unknown as typeof fetch;
+    render(<ArrLanguagePage />);
+    fireEvent.change(screen.getByLabelText("Instance"), { target: { value: "sonarr" } });
+    fireEvent.click(await screen.findByRole("checkbox", { name: /^English/ }));
+    expect(screen.getByRole("button", { name: "Delete flagged files for Show" })).toBeDisabled();
+  });
 });
